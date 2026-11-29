@@ -114,6 +114,7 @@ func (s *Server) validateUploadMetadata(metadata client.UploadMetadata) (upload,
 
 	err := imagekeys.ValidateNamespace(metadata.Namespace)
 	if err != nil {
+		//nolint:wrapcheck
 		return upload{}, errInvalidNamespace.Clone(httpserver.WithInnerError(err))
 	}
 
@@ -123,12 +124,14 @@ func (s *Server) validateUploadMetadata(metadata client.UploadMetadata) (upload,
 	if idChosen {
 		imageID, err = imagekeys.ValidateID(metadata.ImageID)
 		if err != nil {
+			//nolint:wrapcheck
 			return upload{}, errInvalidImageID.Clone(httpserver.WithInnerError(err))
 		}
 	}
 
 	variants, err := variant.NormalizeSet(metadata.Variants, cfg.Images.MaxResolution, cfg.Images.MaxVariants)
 	if err != nil {
+		//nolint:wrapcheck
 		return upload{}, errInvalidVariants.Clone(httpserver.WithInnerError(err))
 	}
 

@@ -119,8 +119,10 @@ func readMetadataPart(mr *multipart.Reader, maxSize int64, into any) (*multipart
 	if errors.Is(err, io.EOF) {
 		return nil, false, errMissingImage
 	} else if err != nil {
+		//nolint:wrapcheck
 		return nil, false, errInvalidBody.Clone(httpserver.WithInnerError(err))
 	}
+
 	if part.FormName() != metadataPartName {
 		return part, false, nil
 	}
@@ -129,13 +131,16 @@ func readMetadataPart(mr *multipart.Reader, maxSize int64, into any) (*multipart
 	data, err := io.ReadAll(io.LimitReader(part, maxSize+1))
 	_ = part.Close()
 	if err != nil {
+		//nolint:wrapcheck
 		return nil, true, errInvalidMetadata.Clone(httpserver.WithInnerError(err))
 	}
 	if int64(len(data)) > maxSize {
+		//nolint:wrapcheck
 		return nil, true, errInvalidMetadata.Clone(httpserver.WithInnerError(fmt.Errorf("the metadata part is larger than %d bytes", maxSize)))
 	}
 	err = json.Unmarshal(data, into)
 	if err != nil {
+		//nolint:wrapcheck
 		return nil, true, errInvalidMetadata.Clone(httpserver.WithInnerError(err))
 	}
 
@@ -143,6 +148,7 @@ func readMetadataPart(mr *multipart.Reader, maxSize int64, into any) (*multipart
 	if errors.Is(err, io.EOF) {
 		return nil, true, errMissingImage
 	} else if err != nil {
+		//nolint:wrapcheck
 		return nil, true, errInvalidBody.Clone(httpserver.WithInnerError(err))
 	}
 	return part, true, nil
@@ -152,6 +158,7 @@ func readMetadataPart(mr *multipart.Reader, maxSize int64, into any) (*multipart
 // The part's file name isn't read: the original is stored under the image's ID, so the name a client gives it doesn't matter
 func checkImagePart(part *multipart.Part) error {
 	if part.FormName() != imagePartName {
+		//nolint:wrapcheck
 		return errMissingImage.Clone(httpserver.WithInnerError(fmt.Errorf("expected the '%s' part, but got the part '%s'", imagePartName, part.FormName())))
 	}
 	return nil
@@ -168,10 +175,12 @@ func (s *Server) storeUpload(ctx context.Context, part *multipart.Part, in uploa
 	buffered := bufio.NewReaderSize(part, sniff.HeaderSize)
 	header, err := buffered.Peek(sniff.HeaderSize)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+		//nolint:wrapcheck
 		return actors.JobSource{}, errInvalidBody.Clone(httpserver.WithInnerError(err))
 	}
 	format, contentType, ok := sniff.Detect(header)
 	if !ok || !slices.Contains(in.allowedFormats, format) {
+		//nolint:wrapcheck
 		return actors.JobSource{}, errUnsupportedFormat.Clone(httpserver.WithMetadata(map[string]string{"allowed": fmt.Sprint(in.allowedFormats)}))
 	}
 
@@ -196,6 +205,7 @@ func (s *Server) storeUpload(ctx context.Context, part *multipart.Part, in uploa
 	_, size, err := s.store.SaveOriginal(ctx, in.namespace, in.imageID, format, io.TeeReader(buffered, tmp), maxSize, contentType)
 	switch {
 	case errors.Is(err, store.ErrTooLarge):
+		//nolint:wrapcheck
 		return actors.JobSource{}, errImageTooLarge.Clone(httpserver.WithMetadata(map[string]string{"maximum": strconv.FormatInt(maxSize, 10)}))
 	case err != nil:
 		return actors.JobSource{}, fmt.Errorf("failed to store the uploaded image: %w", err)
@@ -259,12 +269,14 @@ func (s *Server) measureUpload(ctx context.Context, tmp *os.File) (actors.JobSou
 
 	size, err := s.measurer.SourceSize(ctx, tmp.Name())
 	if err != nil {
+		//nolint:wrapcheck
 		return actors.JobSource{}, errUnreadableImage.Clone(httpserver.WithInnerError(err))
 	}
 
 	// The limit is on pixels rather than sides, because what decoding costs is the area, and a long panorama is as reasonable as a square
 	maxPixels := config.Get().Images.MaxSourcePixels
 	if int64(size.Width)*int64(size.Height) > maxPixels {
+		//nolint:wrapcheck
 		return actors.JobSource{}, errTooManyPixels.Clone(httpserver.WithMetadata(map[string]string{
 			"width":   strconv.Itoa(size.Width),
 			"height":  strconv.Itoa(size.Height),
@@ -330,15 +342,18 @@ func (s *Server) resolveNotify(n *webhook.Notify) (*webhook.Notify, error) {
 		return nil, nil //nolint:nilnil // A request without a notification asks for none
 	}
 	if s.notifier == nil {
+		//nolint:wrapcheck
 		return nil, errInvalidNotify.Clone(httpserver.WithInnerError(errors.New("no webhook endpoints are configured")))
 	}
 
 	endpoint, err := s.notifier.Resolve(n.Endpoint)
 	if err != nil {
+		//nolint:wrapcheck
 		return nil, errInvalidNotify.Clone(httpserver.WithInnerError(err))
 	}
 	err = notify.ValidateContext(n.Context)
 	if err != nil {
+		//nolint:wrapcheck
 		return nil, errInvalidNotify.Clone(httpserver.WithInnerError(err))
 	}
 
