@@ -8,6 +8,8 @@ Generating variants requires libvips through cgo, so `CGO_ENABLED=1` and the lib
 
 Unit tests must be run with the `unit` build tag (`go test -tags unit ./...` or `make test`). The durable workflow tests in `internal/actors` skip themselves under the race detector, so run `make test-workflows` as well when changing the workflow.
 
+The end-to-end tests in `internal/integration` (every component in one process, driven through the public `client` and `webhook` packages) and `cmd/provino` (the binary itself, including the README's quick start) skip themselves under the race detector too, so run `make test-e2e` when changing the API, the workflow, the configuration, or how `cmd/provino` wires the service.
+
 If you modify any HTTP handlers, request/response types, or other API surface, run `make gen-openapi` to regenerate the spec in `api/openapi` before finishing the task.
 
 If you modify `internal/config.Config` or any struct referenced from it, always run `make gen-config` before finishing the task.

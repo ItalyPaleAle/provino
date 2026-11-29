@@ -10,10 +10,16 @@ test-race:
 	go test -race -tags unit ./...
 
 # The durable workflow tests skip themselves when the race detector is on because their Francis peer-server lifecycle is exercised in a separate non-race run
-# They are the only end-to-end coverage of the workflow, so they get a run of their own without it
+# They run the workflow on a real actor host, so they get a run of their own without it
 .PHONY: test-workflows
 test-workflows:
 	go test -tags unit ./internal/actors/...
+
+# The end-to-end tests run the whole service: in one process with every component wired as cmd/provino wires them, and as the provino binary itself
+# They skip themselves under the race detector for the same reason as the workflow tests, so they get a run of their own without it
+.PHONY: test-e2e
+test-e2e:
+	go test -tags unit ./internal/integration/... ./cmd/provino/...
 
 # Run the example app and provino together, as listed in example/Procfile, until Ctrl+C stops both
 .PHONY: example

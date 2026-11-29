@@ -61,6 +61,11 @@ jobs:
         run: |
           make test-workflows
 
+      - name: Test end to end
+        # The end-to-end tests skip themselves under the race detector too
+        run: |
+          make test-e2e
+
   # The release workflow is the only other place the image is built, so this catches a broken Dockerfile or build context before it reaches main
   image:
     name: Container image
