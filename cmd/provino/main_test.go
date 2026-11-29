@@ -198,6 +198,20 @@ func crashTestConfig(t *testing.T, receiverURL string) (map[string]any, string) 
 // A job whose process is killed before it finishes is finished by the next process to start on the same database, which is what a crash or an eviction looks like
 // The process gets no chance to shut down, so nothing but the durable state carries the job over
 func TestAJobSurvivesAKilledProcess(t *testing.T) {
+	// A rescheduled pod comes back at another address, so the killed host's registration doesn't stand in the way of the new one
+	t.Run("restarted at another address", func(t *testing.T) {
+		testAJobSurvivesAKilledProcess(t, false)
+	})
+
+	// A restarted container, or a single instance on a fixed address, comes back at the same address, which the killed host's registration holds until it expires
+	t.Run("restarted at the same address", func(t *testing.T) {
+		testAJobSurvivesAKilledProcess(t, true)
+	})
+}
+
+func testAJobSurvivesAKilledProcess(t *testing.T, sameAddress bool) {
+	t.Helper()
+
 	// The receiver fails every delivery until the first process is gone, so the job is still running when it's killed
 	verifier, err := webhook.NewVerifier(t.Context(), webhook.WithHMACSecrets(testWebhookSecret))
 	require.NoError(t, err)
@@ -241,13 +255,21 @@ func TestAJobSurvivesAKilledProcess(t *testing.T) {
 	assert.Equal(t, -int(syscall.SIGKILL), first.wait(t))
 	rejecting.Store(false)
 
-	// The killed host never unregistered, and a host at the same address is refused until that registration expires, so the next process advertises another address, as a rescheduled pod does
-	section(cfg, "actors")["address"] = net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t)))
-	writeConfig(t, dir, cfg)
+	if !sameAddress {
+		section(cfg, "actors")["address"] = net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t)))
+		writeConfig(t, dir, cfg)
+	}
 	second := startProvino(t, dir)
+
+	// The killed host never unregistered, so a process at its address waits for that registration to expire, rather than exiting, and isn't ready meanwhile
+	if sameAddress {
+		second.waitOutput(t, "waiting for its registration to expire")
+		status, _ := call(t, http.MethodGet, baseURL+"/readyz", "", "", nil)
+		assert.Equal(t, http.StatusServiceUnavailable, status, "the process was ready while the killed host's registration held its address")
+	}
 	second.waitReady(t, baseURL)
 
-	// The new host picks the job up once the killed host's registration expires and the next poll for due alarms finds its retry, which with the production intervals takes up to about a minute
+	// The new host picks the job up once the next poll for due alarms finds its retry, which may also wait for the killed host's registration to expire, and with the production intervals takes up to about a minute
 	select {
 	case id := <-delivered:
 		assert.Equal(t, accepted.JobID+".image.optimized", id, "the event was redelivered as a different message")
@@ -255,8 +277,19 @@ func TestAJobSurvivesAKilledProcess(t *testing.T) {
 		t.Fatalf("the event was never delivered after the restart (%d attempts reached the receiver)", attempts.Load())
 	}
 
-	job, err := c.WaitForJob(t.Context(), "default", imageID, accepted.JobID, 100*time.Millisecond)
-	require.NoError(t, err)
+	// Until the killed host's registration expires, Francis can still place an actor on it, such as the status lookup's rate limiter, and a call to that actor fails once it times out
+	// A process at the same address registers only after that registration is gone, so it never sees such a failure
+	var job client.JobStatus
+	if sameAddress {
+		job, err = c.WaitForJob(t.Context(), "default", imageID, accepted.JobID, 100*time.Millisecond)
+		require.NoError(t, err)
+	} else {
+		require.Eventually(t, func() bool {
+			var waitErr error
+			job, waitErr = c.WaitForJob(t.Context(), "default", imageID, accepted.JobID, 100*time.Millisecond)
+			return waitErr == nil
+		}, waitTimeout, time.Second, "the job's status never became readable once the killed host's registration expired")
+	}
 	assert.Equal(t, client.JobCompleted, job.Status, job.Error)
 	assert.Equal(t, 1, job.Completed)
 

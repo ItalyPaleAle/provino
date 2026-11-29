@@ -138,6 +138,20 @@ The source cache is per host. A task that runs away from the host that prepared 
 
 `actors.completedWorkflowRetention` applies to completed, failed and cancelled journals, and to the image actor's history. Once it passes, the status endpoint returns `404`, and the manifest in object storage remains the durable record.
 
+## Starting the host
+
+`Host.Run` registers a Francis host at `actors.address`. A process that was killed leaves its registration behind until its last health check is older than the deadline (20 seconds), and Francis refuses another host at that address until then.
+
+With the embedded runtime, `Run` waits for that registration to expire instead of failing. A local Francis host that failed to register can't run again, because it has closed its provider, so `Run` creates a new one for every attempt, once a second, for up to one and a half deadlines. After that the registration belongs to a host that's still sending health checks, and `Run` returns the error.
+
+The rest of provino doesn't see the replacement:
+
+- The API, the jobs, and the rate limiters reach the actors through one `actor.Service`, built on `currentHost`, which forwards every call to the Francis host that's current.
+- `Ready` returns provino's own channel, which is closed when any attempt registers.
+- Every Francis host registers the same workflow, rate limiters, and image actor.
+
+A refused registration never ran anything, so there's nothing for a later attempt to repeat. A remote host retries its registration with the runtime on its own, so `Run` never replaces it.
+
 ## Tests
 
 The end-to-end workflow tests in this package skip themselves under the race detector, so `make test-race` doesn't run them. `make test-workflows` runs them without it, and is the only end-to-end coverage of the workflow.

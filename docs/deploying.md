@@ -120,6 +120,22 @@ Every instance listens on `actors.address` (UDP port 7571 by default) for the ot
 
 The address is the one other hosts dial, so each instance needs its own. When the instances share one configuration file, set it per instance with the `PROVINO_ACTORS_ADDRESS` env var, which overrides `actors.address`. The Helm chart sets it to the pod's IP by default.
 
+### Restarting after a crash
+
+A process that's killed (SIGKILL, an OOM kill, a node crash) can't unregister its actor host. Francis keeps the registration until its last health check is 20 seconds old, and refuses another host at the same `actors.address` until then.
+
+That's the usual case for a restarted container, and for the single-instance deployments in [`deploy/`](../deploy), which keep a fixed address. With the embedded runtime, a process that starts at that address waits for the registration to expire instead of exiting:
+
+- It logs `A previous instance at this address may not have shut down cleanly; waiting for its registration to expire`.
+- `/healthz` answers, and `/readyz` answers `503` until the host registers, so a load balancer holds requests back.
+- The service is back within about 20 seconds of the crash, and the jobs the killed process was running carry on from there.
+
+If the address is still registered after 30 seconds, it belongs to another instance that's still running, and the process exits with an error naming `actors.address`.
+
+The startup probes in the Helm chart and in [`deploy/provino.yaml`](../deploy/provino.yaml) give `/readyz` longer than that. The liveness probes and the image's `HEALTHCHECK` use `/healthz`, so neither restarts a process that's waiting. A process that comes back at a new address, as a rescheduled pod does, registers right away. Until the killed host's registration expires, though, Francis can still place actors on it, so for those 20 seconds some requests can fail with a `500` after timing out.
+
+With `external`, the host keeps retrying its registration with the runtime on its own, at intervals of up to 10 seconds, so it rejoins once the runtime lets the old registration expire. Until then it logs `Runtime connection failed, will reconnect`, and `/readyz` answers `503`.
+
 ### Capacity
 
 | Setting | Default | What it bounds |

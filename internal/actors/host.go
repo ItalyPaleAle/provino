@@ -2,6 +2,7 @@ package actors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/italypaleale/francis/actor"
 	"github.com/italypaleale/francis/builtin/ratelimit"
+	"github.com/italypaleale/francis/components"
 	"github.com/italypaleale/francis/host"
 	"github.com/italypaleale/francis/host/local"
 	"github.com/italypaleale/francis/host/remote"
@@ -55,7 +57,23 @@ var ErrAdministrativeDrain = host.ErrAdministrativeDrain
 // The runtime backing it is chosen by "actors.runtime": embedded in this process (Francis' "local" topology), which needs no control plane to be deployed alongside the service, or a standalone Francis runtime this process only connects to (the "remote" topology), which is what scaling past a handful of instances wants
 // Both hosts implement the same host.Host interface, so everything below this line is identical in either topology
 type Host struct {
-	host              host.Host
+	// The Francis host every actor call is forwarded to, and the service built on it, which is the one the API, the jobs, and the rate limiters use
+	// Run replaces the Francis host while an earlier registration at the same address is in the way, and the service keeps working across the replacement
+	current *currentHost
+	service *actor.Service
+	// Creates a Francis host with provino's actors registered on it, which Run calls again for every attempt at registering
+	newFrancisHost func() (host.Host, error)
+
+	// Closed once a Francis host has registered, whichever attempt that took
+	// The API reads it for /readyz from before Run starts, so it can't be the channel of any one Francis host
+	ready     chan struct{}
+	readyOnce sync.Once
+
+	// Address the actor host registers at, and how long a registration there lives without health checks
+	address             string
+	healthCheckDeadline time.Duration
+	log                 *slog.Logger
+
 	jobs              *hostJobs
 	ingestRateLimiter *ratelimit.RateLimitService
 	statusRateLimiter *ratelimit.RateLimitService
@@ -64,6 +82,9 @@ type Host struct {
 	// Starts reloading the management API's TLS certificate when its files change, or nil when there's nothing to watch
 	managementCertWatch tlsconfig.CertWatchFn
 }
+
+// How long Run waits between attempts at registering while an earlier registration at the same address hasn't expired yet
+const registrationRetryInterval = time.Second
 
 // NewHostOpts contains the options for NewHost
 type NewHostOpts struct {
@@ -74,7 +95,8 @@ type NewHostOpts struct {
 	Notifier   *notify.Notifier
 
 	// Overrides used by the tests only, so a test doesn't run on the production intervals
-	alarmsPollInterval time.Duration
+	alarmsPollInterval      time.Duration
+	hostHealthCheckDeadline time.Duration
 }
 
 // NewHost creates the actor host and registers the image actor and the job workflow
@@ -99,21 +121,28 @@ func NewHost(opts NewHostOpts) (*Host, error) {
 		return nil, fmt.Errorf("failed to create the source image cache: %w", err)
 	}
 
-	// The topology decides how the host is created, and nothing else
+	// The embedded runtime is given its deadline explicitly, because it's also what bounds how long Run waits for a crashed host's registration to expire
+	healthCheckDeadline := utils.PositiveOr(opts.hostHealthCheckDeadline, components.DefaultHostHealthCheckDeadline)
+
+	// The topology decides how a Francis host is created, and nothing else
 	// Only the embedded runtime can serve the management API, so only it can have a certificate to watch
 	var (
-		h                   host.Host
+		createHost          func() (host.Host, error)
 		managementCertWatch tlsconfig.CertWatchFn
 	)
 	switch cfg.Actors.Runtime {
 	case config.ActorRuntimeExternal:
-		h, err = newExternalHost(cfg, logger)
+		createHost = externalHostFactory(cfg, logger)
 	default:
-		h, managementCertWatch, err = newEmbeddedHost(cfg, logger, opts.alarmsPollInterval)
+		createHost, managementCertWatch, err = embeddedHostFactory(cfg, logger, opts.alarmsPollInterval, healthCheckDeadline)
 	}
 	if err != nil {
 		return nil, err
 	}
+
+	// Everything in provino reaches the actors through this service, which forwards to whichever Francis host is current
+	current := &currentHost{}
+	service := actor.NewService(current)
 
 	rt := &Runtime{
 		Store:                      opts.Store,
@@ -122,18 +151,18 @@ func NewHost(opts NewHostOpts) (*Host, error) {
 		Metrics:                    opts.AppMetrics,
 		Log:                        logger.With(slog.String("scope", "actors")),
 		Notifier:                   opts.Notifier,
-		Service:                    h.Service(),
+		Service:                    service,
 		WorkflowTimeout:            cfg.Actors.WorkflowTimeout,
 		CompletedWorkflowRetention: cfg.Actors.CompletedWorkflowRetention,
 	}
 
-	// Register the shared per-caller limiters before the host starts so every topology routes checks through Francis
+	// Create the shared per-caller limiters so every topology routes checks through Francis
 	// Uploads and status lookups each get a limiter of their own, so polling the jobs of a batch of uploads never uses up the budget of the uploads
-	ingestRateLimiter, err := registerRateLimiter(h, "provino-ingest", cfg.RateLimit.Rate, cfg.RateLimit.Per, cfg.RateLimit.Burst)
+	ingestRateLimiter, err := newRateLimiter("provino-ingest", cfg.RateLimit.Rate, cfg.RateLimit.Per, cfg.RateLimit.Burst)
 	if err != nil {
 		return nil, err
 	}
-	statusRateLimiter, err := registerRateLimiter(h, "provino-status", cfg.RateLimit.Status.Rate, cfg.RateLimit.Status.Per, cfg.RateLimit.Status.Burst)
+	statusRateLimiter, err := newRateLimiter("provino-status", cfg.RateLimit.Status.Rate, cfg.RateLimit.Status.Per, cfg.RateLimit.Status.Burst)
 	if err != nil {
 		return nil, err
 	}
@@ -151,37 +180,72 @@ func NewHost(opts NewHostOpts) (*Host, error) {
 		return nil, err
 	}
 
-	err = h.RegisterBuiltInActor(jobWorkflow)
-	if err != nil {
-		return nil, fmt.Errorf("failed to register the job workflow '%s': %w", jobWorkflow.Name(), err)
-	}
-
 	jobs := &jobService{
-		workflow: jobWorkflow.Service(h.Service()),
+		workflow: jobWorkflow.Service(service),
 		runtime:  rt,
 	}
 
 	// The image actor is what serializes the jobs of one image, so it starts every workflow
-	err = h.RegisterActor(imageActorType, newImageActorFactory(rt, jobs))
-	if err != nil {
-		return nil, fmt.Errorf("failed to register the image actor: %w", err)
+	imageActorFactory := newImageActorFactory(rt, jobs)
+
+	// Every Francis host gets the same actors, since Francis supports registering one definition on several hosts
+	// That's what lets a host that replaces another during startup run the same jobs, with the same per-host budget
+	newFrancisHost := func() (host.Host, error) {
+		h, err := createHost()
+		if err != nil {
+			return nil, err
+		}
+
+		err = h.RegisterBuiltInActor(ingestRateLimiter)
+		if err != nil {
+			return nil, fmt.Errorf("failed to register the rate limiter '%s': %w", ingestRateLimiter.ActorType(), err)
+		}
+		err = h.RegisterBuiltInActor(statusRateLimiter)
+		if err != nil {
+			return nil, fmt.Errorf("failed to register the rate limiter '%s': %w", statusRateLimiter.ActorType(), err)
+		}
+
+		err = h.RegisterBuiltInActor(jobWorkflow)
+		if err != nil {
+			return nil, fmt.Errorf("failed to register the job workflow '%s': %w", jobWorkflow.Name(), err)
+		}
+
+		err = h.RegisterActor(imageActorType, imageActorFactory)
+		if err != nil {
+			return nil, fmt.Errorf("failed to register the image actor: %w", err)
+		}
+
+		return h, nil
 	}
 
+	// The first Francis host is created here rather than in Run, so a configuration it rejects fails startup before the API server starts
+	first, err := newFrancisHost()
+	if err != nil {
+		return nil, err
+	}
+	current.set(first)
+
 	return &Host{
-		host: h,
+		current:             current,
+		service:             service,
+		newFrancisHost:      newFrancisHost,
+		ready:               make(chan struct{}),
+		address:             cfg.Actors.Address,
+		healthCheckDeadline: healthCheckDeadline,
+		log:                 logger.With(slog.String("scope", "actor-host")),
 		jobs: &hostJobs{
-			service: h.Service(),
+			service: service,
 			jobs:    jobs,
 		},
-		ingestRateLimiter:   ingestRateLimiter.Service(h.Service()),
-		statusRateLimiter:   statusRateLimiter.Service(h.Service()),
+		ingestRateLimiter:   ingestRateLimiter.Service(service),
+		statusRateLimiter:   statusRateLimiter.Service(service),
 		sourceCache:         sourceCache,
 		managementCertWatch: managementCertWatch,
 	}, nil
 }
 
-// Create a per-caller rate limiter and register it with the host
-func registerRateLimiter(h host.Host, name string, rate int, per time.Duration, burst int) (*ratelimit.RateLimit, error) {
+// Create a per-caller rate limiter, which every Francis host registers
+func newRateLimiter(name string, rate int, per time.Duration, burst int) (*ratelimit.RateLimit, error) {
 	limiter, err := ratelimit.New(name,
 		ratelimit.WithRate(rate),
 		ratelimit.WithPer(per),
@@ -189,11 +253,6 @@ func registerRateLimiter(h host.Host, name string, rate int, per time.Duration, 
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the rate limiter '%s': %w", name, err)
-	}
-
-	err = h.RegisterBuiltInActor(limiter)
-	if err != nil {
-		return nil, fmt.Errorf("failed to register the rate limiter '%s': %w", name, err)
 	}
 
 	return limiter, nil
@@ -221,7 +280,7 @@ func (h *Host) SourceCache() *sourcecache.Cache {
 
 // Ready returns a channel that is closed once the actor host has registered itself and can execute workflows
 func (h *Host) Ready() <-chan struct{} {
-	return h.host.Ready()
+	return h.ready
 }
 
 // Run the actor host
@@ -233,6 +292,7 @@ func (h *Host) Run(ctx context.Context) error {
 
 	// Watch the management API's certificate for as long as the host serves the API, so a renewed certificate is picked up without a restart
 	// The watcher runs in the background until the context is canceled, and failing to start it is fatal, as it is for the API server's certificate
+	// Every Francis host shares the same TLS configuration, so one watcher covers any host that replaces another during startup
 	if h.managementCertWatch != nil {
 		err := h.managementCertWatch(ctx)
 		if err != nil {
@@ -245,21 +305,104 @@ func (h *Host) Run(ctx context.Context) error {
 		_ = h.sourceCache.Run(ctx)
 	})
 
-	err := h.host.Run(ctx)
+	err := h.runFrancisHost(ctx)
 
 	// Cancel the context to stop the janitor
 	// Waiting for it keeps it from outliving the call that started it
 	cancel()
 	wg.Wait()
 
-	//nolint:wrapcheck
 	return err
 }
 
-// Create the host that runs the actor runtime inside this process
+// Run the Francis host, replacing it for as long as an earlier registration at the same address stands in the way
+// A process that was killed never unregistered, so the provider refuses a host at its address until that registration's health checks expire
+// Waiting for that keeps a restarted process up, answering 503 on /readyz, rather than exiting and being restarted in a loop until the registration expires
+func (h *Host) runFrancisHost(ctx context.Context) error {
+	// The registration expires at most one deadline after the first refusal, because the provider deletes it once its last health check is older than that
+	// The margin covers the retry interval and the clocks of hosts that share a database, so a refusal that outlasts it comes from a host that's still running
+	maxWait := h.healthCheckDeadline + h.healthCheckDeadline/2
+
+	fh := h.current.get()
+	var waitingSince time.Time
+	for {
+		registered, err := h.runAttempt(ctx, fh, waitingSince)
+
+		// Only a registration refused because of an earlier one at the same address is worth another attempt
+		// Once a host has registered, or the process is shutting down, what Run returned is the outcome
+		if registered || ctx.Err() != nil || !errors.Is(err, components.ErrHostAlreadyRegistered) {
+			//nolint:wrapcheck
+			return err
+		}
+
+		// Say once why the host isn't ready, and give up once the wait is longer than any stale registration can last
+		now := time.Now()
+		switch {
+		case waitingSince.IsZero():
+			waitingSince = now
+			h.log.WarnContext(ctx, "A previous instance at this address may not have shut down cleanly; waiting for its registration to expire",
+				slog.String("address", h.address),
+				slog.Duration("maxWait", maxWait),
+			)
+		case now.Sub(waitingSince) >= maxWait:
+			return fmt.Errorf("the actor address '%s' was still registered to another host after waiting %v for its registration to expire, so another running instance may be configured with the same 'actors.address': %w", h.address, maxWait, err)
+		default:
+			h.log.DebugContext(ctx, "The previous registration at this address hasn't expired yet", slog.String("address", h.address))
+		}
+
+		// Wait before the next attempt, unless the process is shut down meanwhile
+		select {
+		case <-time.After(registrationRetryInterval):
+		case <-ctx.Done():
+			return nil
+		}
+
+		// A Francis host that failed to register can't run again, so the next attempt is made by a new one, which the service forwards to from now on
+		fh, err = h.newFrancisHost()
+		if err != nil {
+			return err
+		}
+		h.current.set(fh)
+	}
+}
+
+// Run one Francis host until it returns, and report whether it had registered
+// The host's readiness is relayed to the channel Ready returns, which has to outlive any one Francis host
+func (h *Host) runAttempt(ctx context.Context, fh host.Host, waitingSince time.Time) (bool, error) {
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		select {
+		case <-fh.Ready():
+			if !waitingSince.IsZero() {
+				h.log.InfoContext(ctx, "The previous registration at this address expired", slog.String("address", h.address), slog.Duration("waited", time.Since(waitingSince)))
+			}
+			h.readyOnce.Do(func() { close(h.ready) })
+		case <-relayCtx.Done():
+		}
+	})
+
+	err := fh.Run(ctx)
+	stopRelay()
+	wg.Wait()
+
+	// A Francis host closes its ready channel only once it has registered, so a host that returns with it still open failed while starting
+	var registered bool
+	select {
+	case <-fh.Ready():
+		registered = true
+	default:
+	}
+
+	//nolint:wrapcheck
+	return registered, err
+}
+
+// Return the function that creates a host running the actor runtime inside this process
 // This process is both the actor host and its own control plane, which is why it's the one that needs a database
+// The options are built once, so a host created to replace another during startup is configured exactly like it, and shares its management API certificate
 // It also returns the function that watches the management API's certificate, which is nil unless the API loads one from a folder
-func newEmbeddedHost(cfg *config.Config, logger *slog.Logger, pollIntervalOverride time.Duration) (host.Host, tlsconfig.CertWatchFn, error) {
+func embeddedHostFactory(cfg *config.Config, logger *slog.Logger, pollIntervalOverride time.Duration, healthCheckDeadline time.Duration) (func() (host.Host, error), tlsconfig.CertWatchFn, error) {
 	providerOpt, err := providerOption(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -274,6 +417,7 @@ func newEmbeddedHost(cfg *config.Config, logger *slog.Logger, pollIntervalOverri
 		local.WithBindPort(cfg.Actors.BindPort),
 		local.WithRuntimePSKs(cfg.GetRuntimePSK()),
 		local.WithLogger(logger.With(slog.String("scope", "actor-host"))),
+		local.WithHostHealthCheckDeadline(healthCheckDeadline),
 		local.WithAlarmsPollInterval(pollInterval),
 		local.WithAlarmsFetchAheadInterval(pollInterval),
 		providerOpt,
@@ -290,12 +434,15 @@ func newEmbeddedHost(cfg *config.Config, logger *slog.Logger, pollIntervalOverri
 		hostOpts = append(hostOpts, managementOpt)
 	}
 
-	h, err := local.NewHost(hostOpts...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create the actor host: %w", err)
+	create := func() (host.Host, error) {
+		h, err := local.NewHost(hostOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create the actor host: %w", err)
+		}
+		return h, nil
 	}
 
-	return h, certWatch, nil
+	return create, certWatch, nil
 }
 
 // Build the host option that enables the Francis management API, along with the function that watches its certificate
@@ -318,9 +465,10 @@ func managementOption(mgmt config.ConfigActorsManagement) (local.HostOption, tls
 	return opt, certWatch, nil
 }
 
-// Create the host that connects to a standalone Francis runtime
+// Return the function that creates a host connecting to a standalone Francis runtime
 // The runtime owns placement, durable job and alarm scheduling, and the database, so this process only contributes the actors it registers
-func newExternalHost(cfg *config.Config, logger *slog.Logger) (host.Host, error) {
+// A remote host keeps retrying its registration on its own, so the function is only called once
+func externalHostFactory(cfg *config.Config, logger *slog.Logger) func() (host.Host, error) {
 	external := cfg.Actors.External
 
 	opts := []remote.HostOption{
@@ -346,12 +494,13 @@ func newExternalHost(cfg *config.Config, logger *slog.Logger) (host.Host, error)
 		opts = append(opts, remote.WithUnsafeNoPinnedCA())
 	}
 
-	h, err := remote.NewHost(opts...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the actor host: %w", err)
+	return func() (host.Host, error) {
+		h, err := remote.NewHost(opts...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create the actor host: %w", err)
+		}
+		return h, nil
 	}
-
-	return h, nil
 }
 
 // Build the host option for the database the embedded runtime persists actor state, jobs, and alarms to
