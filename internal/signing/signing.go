@@ -127,6 +127,7 @@ type mldsaAuthenticator struct {
 func (a *mldsaAuthenticator) Apply(_ context.Context, req *http.Request, msg Message) error {
 	signature, err := webhook.SignMLDSA(a.key, msg.ID, msg.Timestamp, msg.Body)
 	if err != nil {
+		//nolint:wrapcheck
 		return err
 	}
 
