@@ -151,7 +151,7 @@ func (s *stack) start(t *testing.T) {
 	imageStore, err := store.New(store.NewOpts{OriginalsDSN: cfg.Storage.Originals, VariantsDSN: cfg.Storage.Variants})
 	require.NoError(t, err)
 
-	signingKeys, err := signing.LoadKeySet(cfg.Signing.Ed25519)
+	signingKeys, err := signing.LoadKeySet(cfg.Signing)
 	require.NoError(t, err)
 	notifier, err := notify.New(cfg.Notify, signingKeys)
 	require.NoError(t, err)

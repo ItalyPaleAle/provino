@@ -2,6 +2,7 @@ package signing
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -13,11 +14,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lestrrat-go/jwx/v4/jwk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -92,7 +95,7 @@ func TestEd25519KeySet(t *testing.T) {
 	// The first key is a JWK with its own kid and the second is in the Standard Webhooks form, which has none, so the set covers both ways a key gets its ID
 	_, _, activeJWK := keyForms(t, active)
 	_, previousWHSK, _ := keyForms(t, previous)
-	keys, err := LoadKeySet(config.ConfigSigningEd25519{Keys: []string{withKid(activeJWK, "2026-10"), previousWHSK}})
+	keys, err := LoadKeySet(config.ConfigSigning{Ed25519: config.ConfigSigningEd25519{Keys: []string{withKid(activeJWK, "2026-10"), previousWHSK}}})
 	require.NoError(t, err)
 
 	// The published set holds both keys, the first under its own kid and the second under the ID derived from its public key
@@ -127,7 +130,7 @@ func TestEd25519KeyIDs(t *testing.T) {
 	// A key without a kid gets the same ID whichever form it's written in, so converting it doesn't change what receivers see
 	ids := make([]string, 0, 3)
 	for _, value := range []string{pemKey, whsk, jwk} {
-		keys, err := LoadKeySet(config.ConfigSigningEd25519{Keys: []string{value}})
+		keys, err := LoadKeySet(config.ConfigSigning{Ed25519: config.ConfigSigningEd25519{Keys: []string{value}}})
 		require.NoError(t, err)
 		ids = append(ids, keys.public[0].Kid)
 	}
@@ -135,19 +138,19 @@ func TestEd25519KeyIDs(t *testing.T) {
 	assert.Equal(t, []string{ids[0], ids[0], ids[0]}, ids)
 
 	// The same key listed twice, even in two forms, would be published twice under one ID
-	_, err = LoadKeySet(config.ConfigSigningEd25519{Keys: []string{pemKey, whsk}})
+	_, err = LoadKeySet(config.ConfigSigning{Ed25519: config.ConfigSigningEd25519{Keys: []string{pemKey, whsk}}})
 	require.ErrorContains(t, err, "same ID")
 
 	// Two different keys can't share a kid either
 	_, other, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	_, _, otherJWK := keyForms(t, other)
-	_, err = LoadKeySet(config.ConfigSigningEd25519{Keys: []string{withKid(jwk, "k1"), withKid(otherJWK, "k1")}})
+	_, err = LoadKeySet(config.ConfigSigning{Ed25519: config.ConfigSigningEd25519{Keys: []string{withKid(jwk, "k1"), withKid(otherJWK, "k1")}}})
 	require.ErrorContains(t, err, "same ID")
 }
 
 func TestLoadKeySetWithoutKeys(t *testing.T) {
-	keys, err := LoadKeySet(config.ConfigSigningEd25519{})
+	keys, err := LoadKeySet(config.ConfigSigning{})
 	require.NoError(t, err)
 	assert.Nil(t, keys)
 
@@ -268,4 +271,79 @@ func TestNoneSendsOnlyTheMessageHeaders(t *testing.T) {
 	assert.NotEmpty(t, req.Header.Get(webhook.HeaderTimestamp))
 	assert.Empty(t, req.Header.Get(webhook.HeaderSignature))
 	assert.Empty(t, req.Header.Get("Authorization"))
+}
+
+func TestMLDSAKeySetRotation(t *testing.T) {
+	_, ed, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	_, _, edJWK := keyForms(t, ed)
+	old, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	require.NoError(t, err)
+	next, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+
+	// Stage a PEM key alongside an active JWK and an Ed25519 key
+	oldJWK, err := jwk.Import[jwk.AKPPrivateKey](old)
+	require.NoError(t, err)
+	err = oldJWK.Set(jwk.KeyIDKey, "old")
+	require.NoError(t, err)
+	oldJSON, err := json.Marshal(oldJWK)
+	require.NoError(t, err)
+	nextDER, err := x509.MarshalPKCS8PrivateKey(next)
+	require.NoError(t, err)
+	nextPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: nextDER}))
+
+	cfg := config.ConfigSigning{
+		Ed25519: config.ConfigSigningEd25519{Keys: []string{edJWK}},
+		MLDSA:   config.ConfigSigningMLDSA{Keys: []string{string(oldJSON), nextPEM}},
+	}
+	staged, err := LoadKeySet(cfg)
+	require.NoError(t, err)
+	data, err := staged.JWKS()
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), `"priv"`)
+	assert.NotContains(t, string(data), `"d"`)
+	var published webhook.JWKS
+	err = json.Unmarshal(data, &published)
+	require.NoError(t, err)
+	sum := sha256.Sum256(next.PublicKey().Bytes())
+	nextID := base64.RawURLEncoding.EncodeToString(sum[:7])
+	require.Len(t, published.Keys, 3)
+	assert.Equal(t, "OKP", published.Keys[0].Kty)
+	assert.Equal(t, webhook.NewMLDSAJWK("old", old.PublicKey()), published.Keys[1])
+	assert.Equal(t, webhook.NewMLDSAJWK(nextID, next.PublicKey()), published.Keys[2])
+
+	// Promoting the staged key changes which one signs while both stay published
+	cfg.MLDSA.Keys[0], cfg.MLDSA.Keys[1] = cfg.MLDSA.Keys[1], cfg.MLDSA.Keys[0]
+	promoted, err := LoadKeySet(cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []webhook.JWK{published.Keys[0], published.Keys[2], published.Keys[1]}, promoted.public)
+
+	oldVerifier, err := webhook.NewVerifier(t.Context(), webhook.WithMLDSAPublicKeys(old.PublicKey()))
+	require.NoError(t, err)
+	nextVerifier, err := webhook.NewVerifier(t.Context(), webhook.WithMLDSAPublicKeys(next.PublicKey()))
+	require.NoError(t, err)
+	auth := config.ConfigOutboundAuth{Type: config.OutboundAuthMLDSA}
+	msg := testMessage()
+	before, err := New(auth, staged, time.Second)
+	require.NoError(t, err)
+	req := apply(t, before, msg)
+	assert.True(t, strings.HasPrefix(req.Header.Get(webhook.HeaderSignature), "v1m,"))
+	err = oldVerifier.Verify(t.Context(), req.Header, msg.Body)
+	require.NoError(t, err)
+	err = nextVerifier.Verify(t.Context(), req.Header, msg.Body)
+	require.ErrorIs(t, err, webhook.ErrInvalidSignature)
+
+	after, err := New(auth, promoted, time.Second)
+	require.NoError(t, err)
+	req = apply(t, after, msg)
+	err = nextVerifier.Verify(t.Context(), req.Header, msg.Body)
+	require.NoError(t, err)
+	err = oldVerifier.Verify(t.Context(), req.Header, msg.Body)
+	require.ErrorIs(t, err, webhook.ErrInvalidSignature)
+
+	// A supplied kid must be unique even when the keys use different algorithms
+	cfg.Ed25519.Keys[0] = withKid(edJWK, "old")
+	_, err = LoadKeySet(cfg)
+	require.ErrorContains(t, err, "same ID 'old'")
 }

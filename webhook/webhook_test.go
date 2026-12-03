@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -226,11 +228,34 @@ func TestParseEd25519Keys(t *testing.T) {
 
 // A receiver that trusts the JWKS picks up a rotated key on the first request signed with it
 func TestVerifierJWKSRefreshesOnUnknownKey(t *testing.T) {
-	oldPublic, oldPrivate := newKey(t)
-	newPublic, newPrivate := newKey(t)
+	t.Run("ed25519", func(t *testing.T) {
+		testVerifierJWKSRefreshesOnUnknownKey(t, func(kid string) (JWK, func(string, time.Time, []byte) string) {
+			public, private := newKey(t)
+			return NewEd25519JWK(kid, public), func(id string, time time.Time, body []byte) string {
+				return SignEd25519(private, id, time, body)
+			}
+		})
+	})
+	t.Run("mldsa", func(t *testing.T) {
+		testVerifierJWKSRefreshesOnUnknownKey(t, func(kid string) (JWK, func(string, time.Time, []byte) string) {
+			private, err := mldsa.GenerateKey(mldsa.MLDSA87())
+			require.NoError(t, err)
+			return NewMLDSAJWK(kid, private.PublicKey()), func(id string, time time.Time, body []byte) string {
+				signature, err := SignMLDSA(private, id, time, body)
+				require.NoError(t, err)
+				return signature
+			}
+		})
+	})
+}
+
+func testVerifierJWKSRefreshesOnUnknownKey(t *testing.T, key func(string) (JWK, func(string, time.Time, []byte) string)) {
+	t.Helper()
+	oldKey, signOld := key("old")
+	newKey, signNew := key("new")
 
 	var published atomic.Value
-	published.Store(JWKS{Keys: []JWK{NewEd25519JWK("old", oldPublic)}})
+	published.Store(JWKS{Keys: []JWK{oldKey}})
 	var fetches atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fetches.Add(1)
@@ -252,20 +277,24 @@ func TestVerifierJWKSRefreshesOnUnknownKey(t *testing.T) {
 	}
 	body := []byte(`{}`)
 
-	err = v.Verify(t.Context(), signedHeader("msg_1", clock, SignEd25519(oldPrivate, "msg_1", clock, body)), body)
+	err = v.Verify(t.Context(), signedHeader("msg_1", clock, signOld("msg_1", clock, body)), body)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, fetches.Load())
 
 	// provino rotates: the new key is published, and the receiver refetches once the minimum interval has passed
-	published.Store(JWKS{Keys: []JWK{NewEd25519JWK("new", newPublic), NewEd25519JWK("old", oldPublic)}})
+	published.Store(JWKS{Keys: []JWK{newKey, oldKey}})
 	clock = clock.Add(2 * jwksMinRefreshInterval)
-	err = v.Verify(t.Context(), signedHeader("msg_2", clock, SignEd25519(newPrivate, "msg_2", clock, body)), body)
+	err = v.Verify(t.Context(), signedHeader("msg_2", clock, signNew("msg_2", clock, body)), body)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, fetches.Load())
 
+	// The overlapping key still verifies after publication of its replacement
+	err = v.Verify(t.Context(), signedHeader("msg_old", clock, signOld("msg_old", clock, body)), body)
+	require.NoError(t, err)
+
 	// A forged signature can't make the receiver fetch again within the minimum interval
-	_, forger := newKey(t)
-	err = v.Verify(t.Context(), signedHeader("msg_3", clock, SignEd25519(forger, "msg_3", clock, body)), body)
+	_, signForged := key("forged")
+	err = v.Verify(t.Context(), signedHeader("msg_3", clock, signForged("msg_3", clock, body)), body)
 	require.ErrorIs(t, err, ErrInvalidSignature)
 	assert.EqualValues(t, 2, fetches.Load())
 }
@@ -339,4 +368,39 @@ func TestNewVerifierRequiresAKey(t *testing.T) {
 
 	_, err = NewVerifier(t.Context(), WithHMACSecrets("whsec_c2hvcnQ="))
 	require.ErrorContains(t, err, "at least 16 bytes")
+}
+
+func TestVerifierMLDSA(t *testing.T) {
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+
+	// Receivers can pin the same public JWK that appears in the JWKS
+	publicJWK, err := json.Marshal(NewMLDSAJWK("pinned", private.PublicKey()))
+	require.NoError(t, err)
+	public, err := ParseMLDSAPublicKey(string(publicJWK))
+	require.NoError(t, err)
+	v, err := NewVerifier(t.Context(), WithMLDSAPublicKeys(public))
+	require.NoError(t, err)
+
+	now := time.Now()
+	body := []byte("{ \"message\": \"héllo\" }\n")
+	signature, err := SignMLDSA(private, "msg_1", now, body)
+	require.NoError(t, err)
+
+	// Check the wire format independently of the webhook verifier
+	require.True(t, strings.HasPrefix(signature, "v1m,"))
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(signature, "v1m,"))
+	require.NoError(t, err)
+	input := []byte("msg_1." + strconv.FormatInt(now.Unix(), 10) + "." + string(body))
+	err = mldsa.Verify(public, input, raw, nil)
+	require.NoError(t, err)
+
+	err = v.Verify(t.Context(), signedHeader("msg_1", now, signature), body)
+	require.NoError(t, err)
+	err = v.Verify(t.Context(), signedHeader("msg_1", now, signature), []byte("{}"))
+	require.ErrorIs(t, err, ErrInvalidSignature)
+	err = v.Verify(t.Context(), signedHeader("msg_2", now, signature), body)
+	require.ErrorIs(t, err, ErrInvalidSignature)
+	err = v.Verify(t.Context(), signedHeader("msg_1", now, "v1a,"+signature[4:]), body)
+	require.ErrorIs(t, err, ErrInvalidSignature)
 }

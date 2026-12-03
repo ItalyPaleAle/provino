@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -47,13 +48,18 @@ var (
 
 // Verifier checks the signatures on requests provino sends: webhook events, and calls to the authorizer
 type Verifier struct {
-	hmacKeys    [][]byte
-	ed25519Keys []ed25519.PublicKey
-	jwksURL     string
-	jwksClient  *http.Client
-	jwks        *jwksSource
-	tolerance   time.Duration
-	now         func() time.Time
+	keys       verificationKeys
+	jwksURL    string
+	jwksClient *http.Client
+	jwks       *jwksSource
+	tolerance  time.Duration
+	now        func() time.Time
+}
+
+type verificationKeys struct {
+	hmac    [][]byte
+	ed25519 []ed25519.PublicKey
+	mldsa   []*mldsa.PublicKey
 }
 
 // VerifierOption configures a Verifier
@@ -68,7 +74,7 @@ func WithHMACSecrets(secrets ...string) VerifierOption {
 			if err != nil {
 				return fmt.Errorf("HMAC secret %d: %w", i, err)
 			}
-			v.hmacKeys = append(v.hmacKeys, key)
+			v.keys.hmac = append(v.keys.hmac, key)
 		}
 		return nil
 	}
@@ -81,13 +87,29 @@ func WithEd25519PublicKeys(keys ...ed25519.PublicKey) VerifierOption {
 			if len(key) != ed25519.PublicKeySize {
 				return fmt.Errorf("Ed25519 public key %d is not %d bytes long", i, ed25519.PublicKeySize)
 			}
-			v.ed25519Keys = append(v.ed25519Keys, key)
+
+			v.keys.ed25519 = append(v.keys.ed25519, key)
+		}
+
+		return nil
+	}
+}
+
+// WithMLDSAPublicKeys accepts `v1m` signatures made with any of the keys
+func WithMLDSAPublicKeys(keys ...*mldsa.PublicKey) VerifierOption {
+	return func(v *Verifier) error {
+		for i, key := range keys {
+			if key == nil || *key == (mldsa.PublicKey{}) {
+				return fmt.Errorf("ML-DSA public key %d is uninitialized", i)
+			}
+
+			v.keys.mldsa = append(v.keys.mldsa, key)
 		}
 		return nil
 	}
 }
 
-// WithJWKS accepts `v1a` signatures made with any Ed25519 key in the JWKS provino publishes at `/.well-known/provino-keys.json`
+// WithJWKS accepts `v1a` and `v1m` signatures made with Ed25519 and ML-DSA keys in the JWKS provino publishes at `/.well-known/provino-keys.json`
 // The key set is fetched by NewVerifier and refreshed in the background, at least every hour, until Close is called
 // A signature that matches no known key fetches it again early, which is what picks up a rotated key, and a refresh that fails keeps the keys fetched last
 // If client is nil, http.DefaultClient is used; either way redirects can't downgrade to plain HTTP, and a client without a timeout gets one
@@ -131,8 +153,8 @@ func NewVerifier(ctx context.Context, opts ...VerifierOption) (*Verifier, error)
 		}
 	}
 
-	if len(v.hmacKeys) == 0 && len(v.ed25519Keys) == 0 && v.jwksURL == "" {
-		return nil, errors.New("the verifier needs at least one HMAC secret, Ed25519 public key, or JWKS")
+	if len(v.keys.hmac) == 0 && len(v.keys.ed25519) == 0 && len(v.keys.mldsa) == 0 && v.jwksURL == "" {
+		return nil, errors.New("the verifier needs at least one HMAC secret, Ed25519 public key, ML-DSA public key, or JWKS")
 	}
 
 	if v.jwksURL != "" {
@@ -169,6 +191,7 @@ func (v *Verifier) Verify(ctx context.Context, header http.Header, body []byte) 
 	if err != nil {
 		return fmt.Errorf("%w: it is not a Unix timestamp", ErrTimestampOutOfRange)
 	}
+
 	timestamp := time.Unix(seconds, 0)
 	now := v.now()
 	if timestamp.Before(now.Add(-v.tolerance)) || timestamp.After(now.Add(v.tolerance)) {
@@ -177,15 +200,16 @@ func (v *Verifier) Verify(ctx context.Context, header http.Header, body []byte) 
 
 	content := signedContent(id, timestamp, body)
 	signatures := strings.Fields(signatureHeader)
-	if v.matches(content, signatures, v.ed25519Keys) {
+	if v.keys.matches(content, signatures) {
 		return nil
 	}
+
 	if v.jwks == nil {
 		return ErrInvalidSignature
 	}
 
 	// The cached key set is the last one fetched successfully, so a background refresh that failed still leaves the keys that were known
-	if v.matches(content, signatures, v.jwks.keys(ctx)) {
+	if v.jwks.keys(ctx).matches(content, signatures) {
 		return nil
 	}
 
@@ -194,7 +218,8 @@ func (v *Verifier) Verify(ctx context.Context, header http.Header, body []byte) 
 	if err != nil {
 		return errors.Join(ErrInvalidSignature, err)
 	}
-	if refreshed && v.matches(content, signatures, v.jwks.keys(ctx)) {
+
+	if refreshed && v.jwks.keys(ctx).matches(content, signatures) {
 		return nil
 	}
 
@@ -220,7 +245,7 @@ func (v *Verifier) VerifyRequest(r *http.Request, maxBytes int64) ([]byte, error
 }
 
 // Report whether any signature in the header matches one of the keys
-func (v *Verifier) matches(content []byte, signatures []string, ed25519Keys []ed25519.PublicKey) bool {
+func (keys verificationKeys) matches(content []byte, signatures []string) bool {
 	for _, entry := range signatures {
 		version, encoded, ok := strings.Cut(entry, ",")
 		if !ok {
@@ -233,7 +258,7 @@ func (v *Verifier) matches(content []byte, signatures []string, ed25519Keys []ed
 
 		switch version {
 		case signatureVersionHMAC:
-			for _, key := range v.hmacKeys {
+			for _, key := range keys.hmac {
 				mac := hmac.New(sha256.New, key)
 				mac.Write(content)
 				if hmac.Equal(signature, mac.Sum(nil)) {
@@ -241,8 +266,15 @@ func (v *Verifier) matches(content []byte, signatures []string, ed25519Keys []ed
 				}
 			}
 		case signatureVersionEd25519:
-			for _, key := range ed25519Keys {
+			for _, key := range keys.ed25519 {
 				if ed25519.Verify(key, content, signature) {
+					return true
+				}
+			}
+		case signatureVersionMLDSA:
+			for _, key := range keys.mldsa {
+				err = mldsa.Verify(key, content, signature, nil)
+				if err == nil {
 					return true
 				}
 			}
@@ -252,7 +284,7 @@ func (v *Verifier) matches(content []byte, signatures []string, ed25519Keys []ed
 	return false
 }
 
-// jwksSource keeps the Ed25519 keys of a JWKS, which a jwkfetch cache refreshes in the background
+// jwksSource keeps the public keys of a JWKS, which a jwkfetch cache refreshes in the background
 // The cache serves the last set it fetched successfully, so neither a failed refresh nor a lock held during a fetch stands between a request and the keys already known
 type jwksSource struct {
 	url   string
@@ -320,13 +352,14 @@ func newJWKSSource(ctx context.Context, url string, client *http.Client, now tim
 	return s, nil
 }
 
-// Return the Ed25519 keys of the last set fetched successfully
-func (s *jwksSource) keys(ctx context.Context) []ed25519.PublicKey {
+// Return the supported public keys of the last set fetched successfully
+func (s *jwksSource) keys(ctx context.Context) verificationKeys {
 	set, err := s.cache.Lookup(ctx, s.url)
 	if err != nil {
-		return nil
+		return verificationKeys{}
 	}
-	return ed25519KeysOf(set)
+
+	return publicKeysOf(set)
 }
 
 // Fetch the set again after a signature matched no known key, reporting whether a fetch was made
@@ -360,39 +393,49 @@ func (s *jwksSource) close(ctx context.Context) error {
 	return nil
 }
 
-// Extract the Ed25519 public keys of a set, ignoring keys of any other type
-func ed25519KeysOf(set jwk.Set) []ed25519.PublicKey {
-	keys := make([]ed25519.PublicKey, 0, set.Len())
+// Extract public keys for the signature algorithms provino supports
+func publicKeysOf(set jwk.Set) verificationKeys {
+	var keys verificationKeys
 	for i := range set.Len() {
 		key, ok := set.Key(i)
-		if !ok || key.KeyType() != jwa.OKP() {
-			continue
-		}
-		okp, ok := key.(jwk.OKPPublicKey)
 		if !ok {
 			continue
 		}
-		curve, ok := okp.Crv()
-		if !ok || curve != jwa.Ed25519() {
-			continue
+
+		switch key.KeyType() {
+		case jwa.OKP():
+			okp, ok := key.(jwk.OKPPublicKey)
+			if !ok {
+				continue
+			}
+			curve, ok := okp.Crv()
+			if !ok || curve != jwa.Ed25519() {
+				continue
+			}
+			raw, err := jwk.Export[ed25519.PublicKey](key)
+			if err == nil {
+				keys.ed25519 = append(keys.ed25519, raw)
+			}
+
+		case jwa.AKP():
+			raw, err := exportMLDSAPublicKey(key)
+			if err == nil {
+				keys.mldsa = append(keys.mldsa, raw)
+			}
 		}
-		raw, err := jwk.Export[ed25519.PublicKey](key)
-		if err != nil {
-			continue
-		}
-		keys = append(keys, raw)
 	}
 	return keys
 }
 
-// JWK is one key in a JWKS, as provino publishes its Ed25519 signing keys
+// JWK is one public signing key in a JWKS
 type JWK struct {
 	Kty string `json:"kty"`
-	Crv string `json:"crv"`
-	X   string `json:"x"`
+	Crv string `json:"crv,omitempty"`
+	X   string `json:"x,omitempty"`
 	Kid string `json:"kid,omitempty"`
 	Use string `json:"use,omitempty"`
 	Alg string `json:"alg,omitempty"`
+	Pub string `json:"pub,omitempty"`
 }
 
 // JWKS is a JSON Web Key Set

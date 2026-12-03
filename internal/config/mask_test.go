@@ -15,6 +15,7 @@ func TestStringMasksSecrets(t *testing.T) {
 		"whsec_endpoint",
 		"endpoint-client-secret",
 		"whsk_signing",
+		"mldsa-private-key",
 		"s3-secret-key",
 		"s3-session-token",
 		"vercel-token",
@@ -34,6 +35,7 @@ func TestStringMasksSecrets(t *testing.T) {
 		"app": {URL: "https://app.example.com/hooks", Auth: ConfigOutboundAuth{Type: OutboundAuthHMAC, HMAC: ConfigOutboundHMAC{Secrets: []string{"whsec_endpoint"}}, OAuth2: ConfigOutboundOAuth2{ClientSecret: "endpoint-client-secret"}}},
 	}
 	cfg.Signing.Ed25519.Keys = []string{"whsk_signing"}
+	cfg.Signing.MLDSA.Keys = []string{"mldsa-private-key"}
 	cfg.Storage.Originals = "s3://access-key:s3-secret-key@s3.us-east-1.amazonaws.com/bucket?prefix=originals&sessionToken=s3-session-token"
 	cfg.Storage.Variants = "vercelblob:?token=vercel-token&tokenEnv=BLOB_TOKEN"
 	cfg.Actors.Database = "postgres://provino:postgres-password@db.example.com:5432/provino?sslmode=require"
@@ -62,6 +64,7 @@ func TestStringMasksSecrets(t *testing.T) {
 	assert.Equal(t, testAPIKey, cfg.Auth.APIKeys[0].Key)
 	assert.Equal(t, []string{"whsec_endpoint"}, cfg.Notify.Endpoints["app"].Auth.HMAC.Secrets)
 	assert.Equal(t, []string{"whsk_signing"}, cfg.Signing.Ed25519.Keys)
+	assert.Equal(t, []string{"mldsa-private-key"}, cfg.Signing.MLDSA.Keys)
 	assert.Contains(t, cfg.Storage.Originals, "s3-secret-key")
 	assert.Equal(t, []string{"management-read-only-token"}, cfg.Actors.Management.ReadOnlyTokens)
 	assert.Equal(t, []string{"management-token"}, cfg.Actors.Management.ManagementTokens)

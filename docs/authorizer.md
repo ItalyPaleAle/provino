@@ -44,7 +44,7 @@ authorizer:
         secrets: [whsec_...]
 ```
 
-The request is authenticated the same way as a webhook delivery: signed with HMAC or Ed25519 following the Standard Webhooks specification, or using an OAuth2 bearer token. See [Webhooks](webhooks.md) for every option and for how to verify the request. Your endpoint should verify every request, since that's how it knows the request comes from provino.
+The request is authenticated the same way as a webhook delivery: signed with HMAC or Ed25519 following the Standard Webhooks specification, signed with provino’s ML-DSA extension, or authenticated with an OAuth2 bearer token. See [Webhooks](webhooks.md) for every option and for how to verify the request. Your endpoint should verify every request, since that's how it knows the request comes from provino.
 
 ### Browser authentication
 

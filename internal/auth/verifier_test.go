@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -144,6 +145,58 @@ func TestVerifyAcceptsAToken(t *testing.T) {
 	assert.Equal(t, "user-01a061a9", principal.Subject)
 	assert.Equal(t, []string{"ingest", "openid"}, principal.Scopes)
 	assert.Equal(t, "jwt", principal.Method)
+}
+
+func TestVerifyMLDSAWithExternalJWKS(t *testing.T) {
+	for _, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		t.Run(params.String(), func(t *testing.T) {
+			issuer := newTestIssuer(t)
+			private, err := mldsa.GenerateKey(params)
+			require.NoError(t, err)
+			issuer.extraKeys = []map[string]string{{
+				"kty": "AKP", "alg": params.String(), "kid": "mldsa",
+				"pub": base64.RawURLEncoding.EncodeToString(private.PublicKey().Bytes()),
+			}}
+			v := newTestVerifier(t, issuer)
+			now := time.Now()
+
+			// Build the compact JWS independently of the JOSE verifier
+			sign := func(t *testing.T, claims map[string]any, key *mldsa.PrivateKey) string {
+				t.Helper()
+				header, err := json.Marshal(map[string]string{"alg": params.String(), "kid": "mldsa"})
+				require.NoError(t, err)
+				payload, err := json.Marshal(claims)
+				require.NoError(t, err)
+				input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
+				sig, err := key.Sign(nil, []byte(input), nil)
+				require.NoError(t, err)
+				return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+			}
+
+			principal, err := v.Verify(t.Context(), sign(t, issuer.claims(), private), now)
+			require.NoError(t, err)
+			assert.Equal(t, "user-01a061a9", principal.Subject)
+			assert.Equal(t, []string{"ingest", "openid"}, principal.Scopes)
+
+			// Other keys in the same issuer's set still work
+			_, err = v.Verify(t.Context(), issuer.sign(t, issuer.claims()), now)
+			require.NoError(t, err)
+
+			wrongKey, err := mldsa.GenerateKey(params)
+			require.NoError(t, err)
+			_, err = v.Verify(t.Context(), sign(t, issuer.claims(), wrongKey), now)
+			require.ErrorIs(t, err, ErrUnauthorized)
+
+			for claim, wrong := range map[string]any{
+				"iss": "https://other.example", "aud": "other-api", "exp": now.Add(-time.Hour).Unix(),
+			} {
+				claims := issuer.claims()
+				claims[claim] = wrong
+				_, err = v.Verify(t.Context(), sign(t, claims, private), now)
+				require.ErrorIs(t, err, ErrUnauthorized, claim)
+			}
+		})
+	}
 }
 
 // Providers commonly declare an issuer with a trailing slash and put that exact value in every token

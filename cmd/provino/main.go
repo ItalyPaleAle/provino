@@ -149,7 +149,7 @@ func main() {
 	)
 
 	// The signing keys, the webhook endpoints, and the authorizer are all set up before the host starts, so a misconfigured one fails startup rather than the first job or upload
-	signingKeys, err := signing.LoadKeySet(cfg.Signing.Ed25519)
+	signingKeys, err := signing.LoadKeySet(cfg.Signing)
 	if err != nil {
 		shutdowns.Run(log)
 		slogkit.FatalError(log, "Failed to load the signing keys", err)

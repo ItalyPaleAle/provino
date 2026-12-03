@@ -180,7 +180,7 @@ authorizer:
     auth:
       ## authorizer.http.auth.type (string)
       ## Description:
-      ##   How the request authenticates: `hmac` and `ed25519` sign it following the Standard Webhooks specification, `oauth2` sends a client-credentials bearer token, and `none` sends nothing
+      ##   How the request authenticates: `hmac` and `ed25519` sign it following the Standard Webhooks specification, `mldsa` signs it with ML-DSA, `oauth2` sends a client-credentials bearer token, and `none` sends nothing
       #type: ""
 
       ## authorizer.http.auth.hmac
@@ -298,10 +298,22 @@ signing:
     ## signing.ed25519.keys (list of strings)
     ## Description:
     ##   Private keys requests are signed with
-    ##   The first key signs every request, and the others are only published, so receivers can trust a new key before it moves to the top and an old one until it's removed
+    ##   The first key signs Ed25519 requests, and the others are only published, so receivers can trust a new key before it moves to the top and an old one until it's removed
     ##   Keys are PEM-encoded (PKCS #8), JWKs, or in the Standard Webhooks `whsk_` form, and `!file <path>` reads one from a file
-    ##   A key is published with the `kid` of its JWK or, when it has none, the first 7 bytes of the SHA-256 of its public key, base64url-encoded
+    ##   When a key doesn't include its JWK's 'kid', one is generated deterministically
     #keys: [!file /etc/provino/webhook-2026-10.pem]
+
+  ## signing.mldsa
+  ## Description:
+  ##   ML-DSA keys used by endpoints whose `auth.type` is `mldsa`
+  mldsa:
+    ## signing.mldsa.keys (list of strings)
+    ## Description:
+    ##   Private keys in preference order
+    ##   The first key signs requests with `auth.type: mldsa`, and every key is published at `/.well-known/provino-keys.json` for rotation
+    ##   Keys are PEM-encoded (seed-only PKCS #8) or RFC 9964 JWKs, and `!file <path>` reads one from a file
+    ##   When a key doesn't include its JWK's 'kid', one is generated deterministically
+    #keys: [!file /etc/provino/webhook-mldsa.pem]
 
 images:
   ## images.maxUploadSize (int64)

@@ -542,7 +542,7 @@ func TestRunFailsWhenThePortIsTaken(t *testing.T) {
 }
 
 func TestJWKSRoute(t *testing.T) {
-	keys, err := signing.LoadKeySet(config.ConfigSigningEd25519{Keys: []string{"whsk_" + strings.Repeat("A", 43) + "="}})
+	keys, err := signing.LoadKeySet(config.ConfigSigning{Ed25519: config.ConfigSigningEd25519{Keys: []string{"whsk_" + strings.Repeat("A", 43) + "="}}})
 	require.NoError(t, err)
 	ts := newTestServer(t, testServerOptions{signingKeys: keys})
 

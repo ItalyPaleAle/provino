@@ -47,6 +47,7 @@ func (c *Config) masked() *Config {
 	}
 
 	m.Signing.Ed25519.Keys = maskSecrets(m.Signing.Ed25519.Keys)
+	m.Signing.MLDSA.Keys = maskSecrets(m.Signing.MLDSA.Keys)
 
 	// Connection strings can carry credentials of their own, such as an S3 secret key or a Postgres password
 	m.Storage.Originals = maskDSN(m.Storage.Originals)

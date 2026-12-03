@@ -99,13 +99,13 @@ The keys aren't part of `auth`. They're in the top-level `signing` section, shar
 signing:
   ed25519:
     keys:
-      # The first key signs every request
+      # The first key signs Ed25519 requests
       - !file /etc/provino/webhook-2026-10.pem
       # The previous key: still published, but no longer used to sign
       - !file /etc/provino/webhook-2026-01.pem
 ```
 
-`keys` is a list of private keys. Every request is signed with the first one, and the others are only published.
+`keys` is a list of private keys. The first signs requests configured for Ed25519, and the others are published for rotation.
 
 `!file <path>` reads a value from a file, so the key stays out of the configuration file, and a relative path is resolved against the folder that holds the configuration file. A key could also be written in the configuration itself.
 
@@ -128,6 +128,41 @@ To generate a key with OpenSSL:
 ```sh
 openssl genpkey -algorithm ed25519 -out webhook-2026-10.pem
 ```
+
+### `mldsa`
+
+Set `auth.type: mldsa` on the webhook endpoint or HTTP authorizer you want to switch.
+
+```yaml
+auth:
+  type: mldsa
+```
+
+provino sends `webhook-signature: v1m,<base64 signature>`. The signature is pure ML-DSA (FIPS 204) with an empty context and no prehash, over the exact bytes of `<webhook-id>.<webhook-timestamp>.<body>`. The header uses standard padded base64. `v1m` is a provino extension to Standard Webhooks.
+
+```yaml
+signing:
+  mldsa:
+    keys:
+      - !file /etc/provino/webhook-mldsa.pem
+```
+
+Each entry is a PEM-encoded PKCS #8 private key in seed-only form or an RFC 9964 private JWK with `kty: AKP`, `alg`, `pub`, and `priv`. provino supports ML-DSA-44, ML-DSA-65, and ML-DSA-87. Generate a key with OpenSSL 3.5 or later.
+
+```sh
+openssl genpkey -algorithm ML-DSA-65 |
+  openssl pkey -provparam ml-dsa.output_formats=seed-only -out webhook-mldsa.pem
+```
+
+The first ML-DSA key signs ML-DSA requests. provino publishes the public part of every configured signing key at `/.well-known/provino-keys.json`. The same JWKS can contain Ed25519 `OKP` and ML-DSA `AKP` keys. An ML-DSA public JWK includes `alg` to identify its parameter set and `pub` for the unpadded base64url-encoded public key. The key ID follows the [Ed25519 rules](#ed25519) and must be unique across the entire set. [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html)
+
+For a staged rollout:
+
+1. Configure the ML-DSA keys and confirm they appear in the JWKS. Keep the existing endpoint authentication settings during this step.
+2. Upgrade receivers to handle the mixed JWKS and verify `v1m`. For Go receivers, use the updated `webhook.WithJWKS` or pin the keys with `webhook.WithMLDSAPublicKeys`. Confirm proxies and servers accept the larger signature headers. ML-DSA-87 signatures use 6,172 base64 characters.
+3. Switch each ready webhook independently with `notify.endpoints.<name>.auth.type: mldsa`. Switch a ready HTTP authorizer with `authorizer.http.auth.type: mldsa`. Each endpoint receives the signature version for its configured authentication type.
+
+To rotate, append the new key to `signing.mldsa.keys` and wait for receivers to pick up the published key. Move it to the first position to sign with it. Remove the old key after receivers no longer need it.
 
 ### `oauth2`
 
@@ -180,8 +215,8 @@ The request carries only the message headers. `allowUnauthenticated` has to be s
 Verify a request before trusting anything in it:
 
 1. Check that `webhook-timestamp` is within five minutes of your clock, which keeps a captured request from being replayed.
-2. Compute the signature over the exact bytes of the body, before any decoding.
-3. Compare it with every entry in `webhook-signature`, in constant time.
+2. Construct the signed message using the ID, timestamp, and exact body bytes before decoding the body.
+3. Verify the supported entries in `webhook-signature` using the algorithm for each version and the trusted keys for that algorithm. Use a constant-time comparison for HMAC and accept the signature check when any entry verifies.
 
 ### Go
 
@@ -193,7 +228,7 @@ import "github.com/italypaleale/provino/webhook"
 // HMAC: list the secrets provino signs with
 verifier, err := webhook.NewVerifier(ctx, webhook.WithHMACSecrets(os.Getenv("PROVINO_WEBHOOK_SECRET")))
 
-// Ed25519: trust the keys provino publishes, which also picks up a rotated key
+// Ed25519 and ML-DSA: trust the keys provino publishes and pick up rotated keys
 // The set is refreshed in the background until Close; a refresh that fails keeps the keys fetched last
 verifier, err := webhook.NewVerifier(ctx, webhook.WithJWKS("https://images.example.com/.well-known/provino-keys.json", nil))
 defer verifier.Close(context.Background())
@@ -289,6 +324,6 @@ export async function POST(req: Request) {
 }
 ```
 
-The libraries handle the `whsec_` secret and the `v1,` signatures. For Ed25519 (`v1a,`), check that your library supports asymmetric signatures, or verify with the public keys from the JWKS directly.
+The libraries handle the `whsec_` secret and `v1,` signatures. Check support for Ed25519 (`v1a,`) or provino’s ML-DSA extension (`v1m,`) before enabling them. For ML-DSA, select the parameter set from each trusted public JWK’s `alg` and verify the decoded signature over the same signed bytes.
 
 With `oauth2`, verify the bearer token against your identity provider instead, as you would any machine-to-machine token.

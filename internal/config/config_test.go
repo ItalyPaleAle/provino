@@ -395,9 +395,11 @@ func TestValidateNotify(t *testing.T) {
 	t.Run("accepts every kind of outbound authentication", func(t *testing.T) {
 		cfg := validConfigForTest()
 		cfg.Signing.Ed25519 = ConfigSigningEd25519{Keys: []string{"whsk_x"}}
+		cfg.Signing.MLDSA.Keys = []string{"ml-dsa-key"}
 		cfg.Notify.Endpoints = map[string]ConfigNotifyEndpoint{
 			"hmac":    hmacEndpoint(),
 			"ed25519": {URL: "https://a.example.com", Auth: ConfigOutboundAuth{Type: OutboundAuthEd25519}},
+			"mldsa":   {URL: "https://a.example.com", Auth: ConfigOutboundAuth{Type: OutboundAuthMLDSA}},
 			"secret": {URL: "https://b.example.com", Auth: ConfigOutboundAuth{Type: OutboundAuthOAuth2, OAuth2: ConfigOutboundOAuth2{
 				TokenURL: "https://idp.example.com/token", ClientID: "provino", ClientSecret: "s",
 			}}},
@@ -439,6 +441,10 @@ func TestValidateNotify(t *testing.T) {
 		},
 		"ed25519 without keys": func(c *Config) {
 			c.Notify.Endpoints = map[string]ConfigNotifyEndpoint{"app": {URL: "https://a.example.com", Auth: ConfigOutboundAuth{Type: OutboundAuthEd25519}}}
+		},
+		"mldsa without keys even when Ed25519 keys are configured": func(c *Config) {
+			c.Signing.Ed25519.Keys = []string{"whsk_x"}
+			c.Notify.Endpoints = map[string]ConfigNotifyEndpoint{"app": {URL: "https://a.example.com", Auth: ConfigOutboundAuth{Type: OutboundAuthMLDSA}}}
 		},
 		"oauth2 with both a secret and an assertion": func(c *Config) {
 			c.Notify.Endpoints = map[string]ConfigNotifyEndpoint{"app": {URL: "https://a.example.com", Auth: ConfigOutboundAuth{Type: OutboundAuthOAuth2, OAuth2: ConfigOutboundOAuth2{

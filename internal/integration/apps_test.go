@@ -27,7 +27,7 @@ type delivery struct {
 }
 
 // receiver is an application's webhook endpoint, built with webhook.HandleEvent the way an application builds one
-// Its verifier can be set after the stack starts, because an Ed25519 verifier fetches the keys provino publishes
+// Its verifier can be set after the stack starts, because a JWKS verifier fetches the keys provino publishes
 type receiver struct {
 	*httptest.Server
 
