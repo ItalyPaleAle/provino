@@ -444,9 +444,11 @@ type testHostOptions struct {
 	webhookURL string
 	// Changes to the configuration
 	configure func(c *config.Config)
+	// How long a registration lives without health checks, which tests that wait for one to expire shorten
+	healthCheckDeadline time.Duration
 }
 
-// Start an actor host backed by a SQLite database in a temporary folder
+// Start an actor host backed by a SQLite database in a temporary folder, and wait for it to be ready
 func startTestHost(t *testing.T, opts testHostOptions) *testHost {
 	t.Helper()
 
@@ -455,6 +457,25 @@ func startTestHost(t *testing.T, opts testHostOptions) *testHost {
 	if raceDetectorEnabled {
 		t.Skip("skipped under the race detector: the francis peer server races with itself while shutting down")
 	}
+
+	host := newTestHost(t, opts)
+	runErrCh := host.run(t)
+
+	select {
+	case <-host.Ready():
+	case err := <-runErrCh:
+		require.NoError(t, err, "the actor host stopped before it was ready")
+		t.Fatal("the actor host stopped before it was ready")
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for the actor host to be ready")
+	}
+
+	return host
+}
+
+// Create an actor host backed by a SQLite database in a temporary folder, without running it
+func newTestHost(t *testing.T, opts testHostOptions) *testHost {
+	t.Helper()
 
 	dir := t.TempDir()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -500,36 +521,45 @@ func startTestHost(t *testing.T, opts testHostOptions) *testHost {
 		Logger:   logger,
 		Notifier: notifier,
 		// The deadline is an alarm, so tests poll for due alarms far more often than production
-		alarmsPollInterval: 200 * time.Millisecond,
+		alarmsPollInterval:      200 * time.Millisecond,
+		hostHealthCheckDeadline: opts.healthCheckDeadline,
 	})
 	require.NoError(t, err)
 
+	return &testHost{Host: host, store: imageStore}
+}
+
+// Run the host in the background until the test ends, and return the channel Run's result is sent on
+// A test that reads the result itself must not leave it for the cleanup, which then has nothing left to wait for
+func (h *testHost) run(t *testing.T) <-chan error {
+	t.Helper()
+
 	ctx, cancel := context.WithCancel(t.Context())
 	runErrCh := make(chan error, 1)
+	stopped := make(chan struct{})
 	go func() {
-		runErrCh <- host.Run(ctx)
+		defer close(stopped)
+		runErrCh <- h.Run(ctx)
 	}()
 
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case err := <-runErrCh:
-			assert.NoError(t, err)
+		case <-stopped:
 		case <-time.After(15 * time.Second):
 			t.Error("timed out waiting for the actor host to stop")
+			return
+		}
+
+		// A result the test didn't read is still checked
+		select {
+		case err := <-runErrCh:
+			assert.NoError(t, err)
+		default:
 		}
 	})
 
-	select {
-	case <-host.Ready():
-	case err := <-runErrCh:
-		require.NoError(t, err, "the actor host stopped before it was ready")
-		t.Fatal("the actor host stopped before it was ready")
-	case <-time.After(30 * time.Second):
-		t.Fatal("timed out waiting for the actor host to be ready")
-	}
-
-	return &testHost{Host: host, store: imageStore}
+	return runErrCh
 }
 
 // Store a PNG original the way an upload does, along with the stored manifest the upload writes
@@ -1030,7 +1060,7 @@ func TestImageActorFreesAStaleActiveJob(t *testing.T) {
 
 	imageID := uuid.NewV4()
 	source := host.upload(t, imageID, 800, 600)
-	err := host.host.SetState(t.Context(), imageActorType, imageActorID(testNamespace, imageID.String()), imageState{
+	err := host.service.SetState(t.Context(), imageActorType, imageActorID(testNamespace, imageID.String()), imageState{
 		Active: &activeJob{JobID: uuid.NewV7().String(), StartedAt: time.Now()},
 	}, nil)
 	require.NoError(t, err)
@@ -1052,7 +1082,7 @@ func TestImageActorKeepsAJobWhoseStartFailed(t *testing.T) {
 	require.Error(t, err)
 
 	var state imageState
-	err = host.host.Service().GetState(t.Context(), imageActorType, imageActorID(testNamespace, imageID.String()), &state)
+	err = host.service.GetState(t.Context(), imageActorType, imageActorID(testNamespace, imageID.String()), &state)
 	require.NoError(t, err)
 	require.NotNil(t, state.Active)
 	failedID := state.Active.JobID

@@ -138,6 +138,25 @@ func (p *process) waitReady(t *testing.T, baseURL string) {
 	t.Fatal("timed out waiting for provino to be ready")
 }
 
+// Wait until the process has written text to its output, failing the test if the process exits first
+func (p *process) waitOutput(t *testing.T, text string) {
+	t.Helper()
+
+	deadline := time.Now().Add(waitTimeout)
+	for time.Now().Before(deadline) {
+		if strings.Contains(p.output.String(), text) {
+			return
+		}
+
+		select {
+		case <-p.exited:
+			t.Fatalf("provino exited with code %d before writing %q", p.exitCode, text)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	t.Fatalf("timed out waiting for provino to write %q", text)
+}
+
 // Send a signal to the process
 func (p *process) signal(t *testing.T, sig os.Signal) {
 	t.Helper()
