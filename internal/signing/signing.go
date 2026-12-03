@@ -1,11 +1,12 @@
 // Package signing authenticates the requests this service sends: webhook deliveries and calls to the authorizer
 //
-// Every request carries the Standard Webhooks webhook-id and webhook-timestamp headers, and then, depending on the configuration, an HMAC or Ed25519 signature over its body, an OAuth2 bearer token, or nothing else
+// Every request carries the Standard Webhooks webhook-id and webhook-timestamp headers, and then, depending on the configuration, an HMAC, Ed25519, or ML-DSA signature over its body, an OAuth2 bearer token, or nothing else
 package signing
 
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -43,7 +44,7 @@ type Authenticator interface {
 }
 
 // New creates the authenticator one endpoint's configuration describes
-// keys holds the Ed25519 signing keys and may be nil when none are configured
+// keys holds the asymmetric signing keys and may be nil when none are configured
 // timeout bounds the token requests of an OAuth2 authenticator, which use an HTTP client of their own so a slow identity provider can't consume the whole budget of the request they authenticate
 func New(cfg config.ConfigOutboundAuth, keys *KeySet, timeout time.Duration) (Authenticator, error) {
 	switch cfg.Type {
@@ -59,10 +60,16 @@ func New(cfg config.ConfigOutboundAuth, keys *KeySet, timeout time.Duration) (Au
 		return &hmacAuthenticator{secrets: secrets}, nil
 
 	case config.OutboundAuthEd25519:
-		if keys == nil {
+		if keys == nil || keys.ed25519 == nil {
 			return nil, errors.New("no Ed25519 signing keys are configured")
 		}
-		return &ed25519Authenticator{keys: keys}, nil
+		return &ed25519Authenticator{key: keys.ed25519}, nil
+
+	case config.OutboundAuthMLDSA:
+		if keys == nil || keys.mldsa == nil {
+			return nil, errors.New("no ML-DSA signing keys are configured")
+		}
+		return &mldsaAuthenticator{key: keys.mldsa}, nil
 
 	case config.OutboundAuthOAuth2:
 		source, err := newTokenSource(cfg.OAuth2, timeout)
@@ -103,12 +110,28 @@ func (a *hmacAuthenticator) Apply(_ context.Context, req *http.Request, msg Mess
 
 // ed25519Authenticator signs with the active key of the key set
 type ed25519Authenticator struct {
-	keys *KeySet
+	key ed25519.PrivateKey
 }
 
 func (a *ed25519Authenticator) Apply(_ context.Context, req *http.Request, msg Message) error {
 	setMessageHeaders(req, msg)
-	req.Header.Set(webhook.HeaderSignature, webhook.SignEd25519(a.keys.active, msg.ID, msg.Timestamp, msg.Body))
+	req.Header.Set(webhook.HeaderSignature, webhook.SignEd25519(a.key, msg.ID, msg.Timestamp, msg.Body))
+	return nil
+}
+
+// mldsaAuthenticator signs with the active ML-DSA key
+type mldsaAuthenticator struct {
+	key *mldsa.PrivateKey
+}
+
+func (a *mldsaAuthenticator) Apply(_ context.Context, req *http.Request, msg Message) error {
+	signature, err := webhook.SignMLDSA(a.key, msg.ID, msg.Timestamp, msg.Body)
+	if err != nil {
+		return err
+	}
+
+	setMessageHeaders(req, msg)
+	req.Header.Set(webhook.HeaderSignature, signature)
 	return nil
 }
 
@@ -207,50 +230,77 @@ func (s *assertionTokenSource) Token() (*oauth2.Token, error) {
 	return token, nil
 }
 
-// KeySet is the set of Ed25519 keys this service signs with and publishes
+// KeySet holds the active key for each algorithm and all the public keys this service publishes
 type KeySet struct {
-	active ed25519.PrivateKey
-	public []webhook.JWK
+	ed25519 ed25519.PrivateKey
+	mldsa   *mldsa.PrivateKey
+	public  []webhook.JWK
 }
 
-// LoadKeySet reads the configured Ed25519 keys, returning nil when there are none
-func LoadKeySet(cfg config.ConfigSigningEd25519) (*KeySet, error) {
-	if len(cfg.Keys) == 0 {
+// LoadKeySet reads the configured signing keys, returning nil when there are none
+func LoadKeySet(cfg config.ConfigSigning) (*KeySet, error) {
+	count := len(cfg.Ed25519.Keys) + len(cfg.MLDSA.Keys)
+	if count == 0 {
 		return nil, nil //nolint:nilnil // A nil key set means none is configured, which is a valid deployment
 	}
 
-	ks := &KeySet{
-		public: make([]webhook.JWK, 0, len(cfg.Keys)),
-	}
-	ids := make(map[string]int, len(cfg.Keys))
-	for i, value := range cfg.Keys {
+	ks := &KeySet{public: make([]webhook.JWK, 0, count)}
+	ids := make(map[string]string, count)
+
+	// The first Ed25519 key signs, and the remaining keys are published for rotation
+	for i, value := range cfg.Ed25519.Keys {
+		source := fmt.Sprintf("signing.ed25519.keys entry %d", i)
 		private, err := webhook.ParseEd25519PrivateKey(value)
 		if err != nil {
-			return nil, fmt.Errorf("signing key %d is invalid: %w", i, err)
+			return nil, fmt.Errorf("%s is invalid: %w", source, err)
 		}
 		public, _ := private.Public().(ed25519.PublicKey)
-
-		// Receivers can look keys up by ID, so two keys published with the same one would be ambiguous, and so would the same key listed twice
 		id := keyID(value, public)
-		other, found := ids[id]
-		if found {
-			return nil, fmt.Errorf("signing keys %d and %d have the same ID '%s'", other, i, id)
+		err = registerKeyID(ids, id, source)
+		if err != nil {
+			return nil, err
 		}
-		ids[id] = i
-
-		// The first key signs, and every key is published, so receivers can trust a new key before it moves to the top and an old one until it's removed
 		if i == 0 {
-			ks.active = private
+			ks.ed25519 = private
 		}
 		ks.public = append(ks.public, webhook.NewEd25519JWK(id, public))
+	}
+
+	// ML-DSA has its own active key and shares the published JWKS and key ID space
+	for i, value := range cfg.MLDSA.Keys {
+		source := fmt.Sprintf("signing.mldsa.keys entry %d", i)
+		private, err := webhook.ParseMLDSAPrivateKey(value)
+		if err != nil {
+			return nil, fmt.Errorf("%s is invalid: %w", source, err)
+		}
+		public := private.PublicKey()
+		id := keyID(value, public.Bytes())
+		err = registerKeyID(ids, id, source)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			ks.mldsa = private
+		}
+		ks.public = append(ks.public, webhook.NewMLDSAJWK(id, public))
 	}
 
 	return ks, nil
 }
 
+// Receivers that look up a key by its ID need IDs to be unique across the published set
+func registerKeyID(ids map[string]string, id string, source string) error {
+	other, found := ids[id]
+	if found {
+		return fmt.Errorf("%s and %s have the same ID '%s'", other, source, id)
+	}
+	ids[id] = source
+	return nil
+}
+
 // Return the ID a key is published with: the `kid` of a JWK that has one, or else one derived from the public key
 // The derived ID is stable for as long as the key is configured, whatever form it's written in, so receivers that cache the key set by ID keep finding it
-func keyID(value string, public ed25519.PublicKey) string {
+func keyID(value string, public []byte) string {
 	// The value already parsed as a key, so a JSON object here is a valid JWK
 	value = strings.TrimSpace(value)
 	if strings.HasPrefix(value, "{") {

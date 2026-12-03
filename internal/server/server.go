@@ -96,7 +96,7 @@ type NewServerOpts struct {
 	Authorizer authorizer.Authorizer
 	// Webhook endpoints notifications are resolved against; nil when none are configured
 	Notifier *notify.Notifier
-	// Ed25519 signing keys, published as JWKS; nil when none are configured
+	// Asymmetric signing keys, published as JWKS; nil when none are configured
 	SigningKeys *signing.KeySet
 	// Closed once the service can run jobs, which is what /readyz reports; nil means it always can
 	Ready <-chan struct{}
@@ -287,7 +287,7 @@ func (s *Server) RouteReady(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// RouteJWKS serves the public keys of the Ed25519 keys this service signs with, so receivers can verify signatures and pick up rotated keys
+// RouteJWKS serves the public keys this service signs with, so receivers can verify signatures and pick up rotated keys
 func (s *Server) RouteJWKS(w http.ResponseWriter, r *http.Request) {
 	if len(s.jwks) == 0 {
 		http.NotFound(w, r)

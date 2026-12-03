@@ -6,7 +6,7 @@ provino is a high-performance HTTP service that stores the images your users upl
 - **Backends upload and re-render.** A trusted backend can upload images and ask for new variants of existing ones through the client API.
 - **One or more replicas.** provino is built on the [Francis](https://gofrancis.dev) actor framework, so it can run as a single instance or scale out to many replicas to handle more concurrent requests.
 - **Durable workflows.** Every upload and every request for variants runs as a durable workflow built on Francis. A workflow survives a restart of the service, and a job that fails undoes the changes it made.
-- **Signed webhooks.** A job reports its outcome to the endpoints named in the configuration, signed following the [Standard Webhooks](https://www.standardwebhooks.com) specification (HMAC or Ed25519), or authenticated with an OAuth2 client-credentials token.
+- **Signed webhooks.** A job reports its outcome to the endpoints named in the configuration, signed following the [Standard Webhooks](https://www.standardwebhooks.com) specification (HMAC or Ed25519), signed with provino’s ML-DSA extension, or authenticated with an OAuth2 client-credentials token.
 - **Your storage.** Originals and variants live in the object store you choose, next to a manifest that lists every file by its key. provino doesn't serve images: you serve them from the store, e.g. with a CDN. Supported storages:
    - Local file system
    - AWS S3 or S3-compatible endpoints
@@ -101,7 +101,7 @@ The OpenAPI document is served at `/.openapi` and as `/.openapi/provino.json` an
 | `POST /v1/client/upload` | Backends, with the `server` scope | Upload an image |
 | `POST /v1/client/optimize` | Backends | Generate variants for an existing image |
 | `GET /v1/client/images/{namespace}/{imageId}/jobs/{jobId}` | Backends | The status of any job |
-| `GET /.well-known/provino-keys.json` | Webhook receivers | The Ed25519 keys provino signs with |
+| `GET /.well-known/provino-keys.json` | Webhook receivers | The Ed25519 and ML-DSA public signing keys |
 | `GET /healthz` | Health checks | Liveness: the process answers |
 | `GET /readyz` | Health checks | Readiness: the actor host is registered and jobs can run |
 

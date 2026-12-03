@@ -45,6 +45,7 @@ const (
 const (
 	OutboundAuthHMAC    = "hmac"
 	OutboundAuthEd25519 = "ed25519"
+	OutboundAuthMLDSA   = "mldsa"
 	OutboundAuthOAuth2  = "oauth2"
 	OutboundAuthNone    = "none"
 )
@@ -87,7 +88,7 @@ type Config struct {
 	// Notify configures the webhook endpoints jobs report their outcome to
 	Notify ConfigNotify `yaml:"notify"`
 
-	// Signing configures the Ed25519 keys this service signs requests with
+	// Signing configures the asymmetric keys this service signs requests with
 	Signing ConfigSigning `yaml:"signing"`
 
 	// Images contains the limits for the images this service accepts and the variants it generates
@@ -330,7 +331,7 @@ type ConfigNotifyEndpoint struct {
 
 // ConfigOutboundAuth configures how a request this service sends authenticates
 type ConfigOutboundAuth struct {
-	// How the request authenticates: `hmac` and `ed25519` sign it following the Standard Webhooks specification, `oauth2` sends a client-credentials bearer token, and `none` sends nothing
+	// How the request authenticates: `hmac` and `ed25519` sign it following the Standard Webhooks specification, `mldsa` signs it with ML-DSA, `oauth2` sends a client-credentials bearer token, and `none` sends nothing
 	Type string `yaml:"type"`
 
 	// HMAC signing, used when `type` is `hmac`
@@ -373,6 +374,8 @@ type ConfigOutboundOAuth2 struct {
 type ConfigSigning struct {
 	// Ed25519 keys used by endpoints whose `auth.type` is `ed25519`
 	Ed25519 ConfigSigningEd25519 `yaml:"ed25519"`
+	// ML-DSA keys used by endpoints whose `auth.type` is `mldsa`
+	MLDSA ConfigSigningMLDSA `yaml:"mldsa"`
 }
 
 // ConfigSigningEd25519 configures the Ed25519 signing keys
@@ -380,10 +383,20 @@ type ConfigSigning struct {
 // Every key is published at `/.well-known/provino-keys.json`, and requests are signed with the first one
 type ConfigSigningEd25519 struct {
 	// Private keys requests are signed with
-	// The first key signs every request, and the others are only published, so receivers can trust a new key before it moves to the top and an old one until it's removed
+	// The first key signs Ed25519 requests, and the others are only published, so receivers can trust a new key before it moves to the top and an old one until it's removed
 	// Keys are PEM-encoded (PKCS #8), JWKs, or in the Standard Webhooks `whsk_` form, and `!file <path>` reads one from a file
 	// A key is published with the `kid` of its JWK or, when it has none, the first 7 bytes of the SHA-256 of its public key, base64url-encoded
 	// +example [!file /etc/provino/webhook-2026-10.pem]
+	Keys []string `yaml:"keys"`
+}
+
+// ConfigSigningMLDSA configures the ML-DSA signing keys
+type ConfigSigningMLDSA struct {
+	// Private keys in preference order
+	// The first key signs requests with `auth.type: mldsa`, and every key is published at `/.well-known/provino-keys.json` for rotation
+	// Keys are PEM-encoded (seed-only PKCS #8) or RFC 9964 JWKs, and `!file <path>` reads one from a file
+	// A key is published with its JWK's `kid` or, when it has none, the first 7 bytes of the SHA-256 of its public key, base64url-encoded
+	// +example [!file /etc/provino/webhook-mldsa.pem]
 	Keys []string `yaml:"keys"`
 }
 
@@ -943,6 +956,12 @@ func (c *Config) validateSigning() error {
 		}
 	}
 
+	for i, key := range c.Signing.MLDSA.Keys {
+		if strings.TrimSpace(key) == "" {
+			return fmt.Errorf("configuration option 'signing.mldsa.keys' entry %d is empty", i)
+		}
+	}
+
 	return nil
 }
 
@@ -1006,6 +1025,11 @@ func (c *Config) validateOutboundAuth(auth *ConfigOutboundAuth, option string) e
 			return fmt.Errorf("configuration option '%s.type' is 'ed25519', but there are no keys in 'signing.ed25519.keys'", option)
 		}
 
+	case OutboundAuthMLDSA:
+		if len(c.Signing.MLDSA.Keys) == 0 {
+			return fmt.Errorf("configuration option '%s.type' is 'mldsa', but there are no keys in 'signing.mldsa.keys'", option)
+		}
+
 	case OutboundAuthOAuth2:
 		oauth2 := &auth.OAuth2
 		if !isHTTPURL(oauth2.TokenURL) {
@@ -1024,10 +1048,10 @@ func (c *Config) validateOutboundAuth(auth *ConfigOutboundAuth, option string) e
 		}
 
 	case "":
-		return fmt.Errorf("configuration option '%s.type' is required: one of '%s', '%s', '%s', '%s'", option, OutboundAuthHMAC, OutboundAuthEd25519, OutboundAuthOAuth2, OutboundAuthNone)
+		return fmt.Errorf("configuration option '%s.type' is required: one of '%s', '%s', '%s', '%s', '%s'", option, OutboundAuthHMAC, OutboundAuthEd25519, OutboundAuthMLDSA, OutboundAuthOAuth2, OutboundAuthNone)
 
 	default:
-		return fmt.Errorf("configuration option '%s.type' is invalid: must be one of '%s', '%s', '%s', '%s'", option, OutboundAuthHMAC, OutboundAuthEd25519, OutboundAuthOAuth2, OutboundAuthNone)
+		return fmt.Errorf("configuration option '%s.type' is invalid: must be one of '%s', '%s', '%s', '%s', '%s'", option, OutboundAuthHMAC, OutboundAuthEd25519, OutboundAuthMLDSA, OutboundAuthOAuth2, OutboundAuthNone)
 	}
 
 	return nil

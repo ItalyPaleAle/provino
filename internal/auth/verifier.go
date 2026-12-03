@@ -284,6 +284,17 @@ func asymmetricKeys(set jwk.Set) jwk.Set {
 		switch key.KeyType() {
 		case jwa.RSA(), jwa.EC(), jwa.OKP():
 			_ = out.AddKey(key)
+		case jwa.AKP():
+			// AKP also carries encryption keys, so keep only public keys that declare an ML-DSA signature algorithm
+			_, private := key.(jwk.AKPPrivateKey)
+			alg, ok := key.Algorithm()
+			if private || !ok {
+				continue
+			}
+			switch alg {
+			case jwa.MLDSA44(), jwa.MLDSA65(), jwa.MLDSA87():
+				_ = out.AddKey(key)
+			}
 		}
 	}
 	return out

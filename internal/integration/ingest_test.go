@@ -3,10 +3,14 @@
 package integration
 
 import (
+	"context"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"testing"
 	"time"
@@ -25,32 +29,29 @@ import (
 // The context browser-1 attaches to its uploads, which the authorizer allows
 const albumContext = `{"album":"a1"}`
 
-// Configure an HTTP authorizer and a webhook endpoint named "app", both signed with a fresh Ed25519 key
-func withEd25519Apps(authorizerURL string, receiverURL string) func(c *config.Config) {
-	return func(c *config.Config) {
-		_, private, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			panic(err)
-		}
-		c.Signing.Ed25519.Keys = []string{"whsk_" + base64.StdEncoding.EncodeToString(private.Seed())}
-
-		signed := config.ConfigOutboundAuth{Type: config.OutboundAuthEd25519}
-		c.Authorizer = config.ConfigAuthorizer{
-			Type: config.AuthorizerHTTP,
-			HTTP: config.ConfigAuthorizerHTTP{URL: authorizerURL, Timeout: 5 * time.Second, Auth: signed},
-		}
-		c.Notify.Endpoints = map[string]config.ConfigNotifyEndpoint{"app": {URL: receiverURL, Timeout: 5 * time.Second, Auth: signed}}
-	}
-}
-
-// Trust the keys the stack publishes, the way an application configures its verifier with provino's key set URL
-func (s *stack) trustPublishedKeys(t *testing.T, apps ...interface{ trust(v *webhook.Verifier) }) {
+// Configure both types of asymmetric key so receivers see the mixed set during a rollout
+func withSignedApps(t *testing.T, authorizerURL, receiverURL, authorizerAuth, receiverAuth string) func(c *config.Config) {
 	t.Helper()
 
-	v, err := webhook.NewVerifier(t.Context(), webhook.WithJWKS(s.baseURL+"/.well-known/provino-keys.json", nil))
+	_, ed, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	for _, app := range apps {
-		app.trust(v)
+	ml, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(ml)
+	require.NoError(t, err)
+
+	return func(c *config.Config) {
+		c.Signing.Ed25519.Keys = []string{"whsk_" + base64.StdEncoding.EncodeToString(ed.Seed())}
+		c.Signing.MLDSA.Keys = []string{string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}
+		c.Authorizer = config.ConfigAuthorizer{
+			Type: config.AuthorizerHTTP,
+			HTTP: config.ConfigAuthorizerHTTP{
+				URL: authorizerURL, Timeout: 5 * time.Second, Auth: config.ConfigOutboundAuth{Type: authorizerAuth},
+			},
+		}
+		c.Notify.Endpoints = map[string]config.ConfigNotifyEndpoint{
+			"app": {URL: receiverURL, Timeout: 5 * time.Second, Auth: config.ConfigOutboundAuth{Type: receiverAuth}},
+		}
 	}
 }
 
@@ -75,8 +76,25 @@ func (s *stack) waitForPublicJob(t *testing.T, token string, namespace string, i
 }
 
 // A browser upload goes through every component an application touches: the authorizer it runs, provino's published keys, the public status route, and the webhook
-// Each one is signed with Ed25519 and verified with the key set provino serves, as the docs tell applications to do
 func TestBrowserUploadDecidedByTheApplication(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		authorizer string
+		receiver   string
+	}{
+		{"ed25519", config.OutboundAuthEd25519, config.OutboundAuthEd25519},
+		{"mldsa authorizer", config.OutboundAuthMLDSA, config.OutboundAuthEd25519},
+		{"mldsa webhook", config.OutboundAuthEd25519, config.OutboundAuthMLDSA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testBrowserUploadDecidedByTheApplication(t, tc.authorizer, tc.receiver)
+		})
+	}
+}
+
+func testBrowserUploadDecidedByTheApplication(t *testing.T, authorizerAuth, receiverAuth string) {
+	t.Helper()
+
 	takenID := uuid.NewV4()
 	app := newAuthorizerApp(t, func(req *webhook.AuthorizeRequest) (*webhook.AuthorizeResponse, bool) {
 		switch {
@@ -94,8 +112,17 @@ func TestBrowserUploadDecidedByTheApplication(t *testing.T) {
 		}
 	})
 	rcv := newReceiver(t)
-	s := newStack(t, stackOptions{configure: withEd25519Apps(app.URL, rcv.URL)})
-	s.trustPublishedKeys(t, app, rcv)
+	s := newStack(t, stackOptions{configure: withSignedApps(t, app.URL, rcv.URL, authorizerAuth, receiverAuth)})
+
+	// Both apps verify the request using the mixed key set the service publishes
+	v, err := webhook.NewVerifier(t.Context(), webhook.WithJWKS(s.baseURL+"/.well-known/provino-keys.json", nil))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		err := v.Close(context.Background())
+		assert.NoError(t, err)
+	})
+	app.trust(v)
+	rcv.trust(v)
 
 	// The authorizer decides the namespace and the variants, from the subject and the context the browser sent
 	res := s.ingest(t, browserKey, json.RawMessage(albumContext), testPNG(t, 900, 600))

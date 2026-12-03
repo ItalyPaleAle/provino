@@ -45,7 +45,7 @@ auth:
     audience: https://images.example.com
 ```
 
-The key set is discovered from `<issuer>/.well-known/openid-configuration` and refreshed in the background (symmetric algorithms are not accepted). Set `jwksUrl` for a provider that doesn't publish discovery, and `subjectClaim` or `scopeClaim` for one that names its claims differently.
+The key set is discovered from `<issuer>/.well-known/openid-configuration` and refreshed in the background. The verifier accepts asymmetric signatures, including ML-DSA-44, ML-DSA-65, and ML-DSA-87 with public `AKP` keys as defined in [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html). Set `jwksUrl` for a provider that doesn't publish discovery, and `subjectClaim` or `scopeClaim` for one that names its claims differently.
 
 ### API keys
 
