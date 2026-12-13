@@ -108,7 +108,7 @@ func TestHostGivesUpOnALiveRegistration(t *testing.T) {
 		for {
 			select {
 			case <-ticker.C:
-				_ = provider.UpdateActorHost(ctx, hostID, components.UpdateActorHostReq{UpdateLastHealthCheck: true})
+				_, _ = provider.UpdateActorHost(ctx, hostID, components.UpdateActorHostReq{UpdateLastHealthCheck: true})
 			case <-ctx.Done():
 				return
 			}
