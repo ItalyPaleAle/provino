@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -118,7 +118,7 @@ func newOAuthServer(ctx context.Context, database *db, issuer string, provinoURL
 	}, nil
 }
 
-// Load the Ed25519 key tokens are signed with, or create it
+// Load the ML-DSA-65 key tokens are signed with, or create it
 // The key is kept across restarts, so the tokens already issued, and the key set provino fetched, stay valid
 func loadSigningKey(ctx context.Context, database *db) (jwk.Key, error) {
 	stored, found, err := database.setting(ctx, signingKeySetting)
@@ -131,11 +131,15 @@ func loadSigningKey(ctx context.Context, database *db) (jwk.Key, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse the stored signing key: %w", err)
 		}
-		return key, nil
+
+		alg, _ := key.Algorithm()
+		if alg == jwa.MLDSA65() {
+			return key, nil
+		}
 	}
 
 	// Create a new key, named after its thumbprint, and declare its algorithm, so the key set says how tokens are signed
-	_, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate the signing key: %w", err)
 	}
@@ -147,7 +151,7 @@ func loadSigningKey(ctx context.Context, database *db) (jwk.Key, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to name the signing key: %w", err)
 	}
-	err = key.Set(jwk.AlgorithmKey, jwa.EdDSA())
+	err = key.Set(jwk.AlgorithmKey, jwa.MLDSA65())
 	if err != nil {
 		return nil, fmt.Errorf("failed to set the signing key's algorithm: %w", err)
 	}
@@ -176,7 +180,7 @@ func (s *oauthServer) handleDiscovery(w http.ResponseWriter, _ *http.Request) {
 		"grant_types_supported":                 []string{"authorization_code", "client_credentials"},
 		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic", "client_secret_post"},
 		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": []string{"EdDSA"},
+		"id_token_signing_alg_values_supported": []string{"ML-DSA-65"},
 		"scopes_supported":                      []string{ingestScope},
 	})
 }
@@ -368,7 +372,7 @@ func (s *oauthServer) sign(builder *jwt.Builder, lifetime time.Duration) (string
 	}
 
 	// Signing with the JWK puts its key ID in the header, which is how a verifier picks the key out of the set
-	signed, err := jwt.Sign(token, jwt.WithKey(jwa.EdDSA(), s.key))
+	signed, err := jwt.Sign(token, jwt.WithKey(jwa.MLDSA65(), s.key))
 	if err != nil {
 		return "", fmt.Errorf("failed to sign the token: %w", err)
 	}

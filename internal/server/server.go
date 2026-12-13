@@ -187,6 +187,11 @@ func (s *Server) initAppServer() (err error) {
 		return fmt.Errorf("failed to load TLS configuration: %w", err)
 	}
 
+	// Enforce TLS 1.3 or higher
+	if s.tlsConfig != nil {
+		s.tlsConfig.MinVersion = tls.VersionTLS13
+	}
+
 	mux := http.NewServeMux()
 
 	// Unauthenticated routes
