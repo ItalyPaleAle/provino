@@ -263,7 +263,7 @@ func testAJobSurvivesAKilledProcess(t *testing.T, sameAddress bool) {
 
 	// The killed host never unregistered, so a process at its address waits for that registration to expire, rather than exiting, and isn't ready meanwhile
 	if sameAddress {
-		second.waitOutput(t, "waiting for its registration to expire")
+		second.waitOutput(t, "waiting for the registration to expire")
 		status, _ := call(t, http.MethodGet, baseURL+"/readyz", "", "", nil)
 		assert.Equal(t, http.StatusServiceUnavailable, status, "the process was ready while the killed host's registration held its address")
 	}

@@ -183,7 +183,7 @@ func newTokenServer(t *testing.T) *tokenServer {
 		ts.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "token-1", "token_type": "Bearer", "expires_in": 3600})
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "token-1", "token_type": "Bearer", "expires_in": 3600}) //nolint:errchkjson // The test values always encode
 	}))
 	t.Cleanup(ts.Close)
 	return ts

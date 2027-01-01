@@ -1060,7 +1060,7 @@ func TestImageActorFreesAStaleActiveJob(t *testing.T) {
 
 	imageID := uuid.NewV4()
 	source := host.upload(t, imageID, 800, 600)
-	err := host.service.SetState(t.Context(), imageActorType, imageActorID(testNamespace, imageID.String()), imageState{
+	err := host.host.SetState(t.Context(), imageActorType, imageActorID(testNamespace, imageID.String()), imageState{
 		Active: &activeJob{JobID: uuid.NewV7().String(), StartedAt: time.Now()},
 	}, nil)
 	require.NoError(t, err)
@@ -1082,7 +1082,7 @@ func TestImageActorKeepsAJobWhoseStartFailed(t *testing.T) {
 	require.Error(t, err)
 
 	var state imageState
-	err = host.service.GetState(t.Context(), imageActorType, imageActorID(testNamespace, imageID.String()), &state)
+	err = host.host.Service().GetState(t.Context(), imageActorType, imageActorID(testNamespace, imageID.String()), &state)
 	require.NoError(t, err)
 	require.NotNil(t, state.Active)
 	failedID := state.Active.JobID

@@ -46,7 +46,7 @@ func newTestIssuer(t *testing.T) *testIssuer {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:errchkjson // The test values always encode
 			"issuer":   issuer.issuerClaim(),
 			"jwks_uri": issuer.server.URL + "/.well-known/jwks.json",
 		})
@@ -61,7 +61,7 @@ func newTestIssuer(t *testing.T) *testIssuer {
 		if issuer.keyAlg != "" {
 			key["alg"] = issuer.keyAlg
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:errchkjson // The test values always encode
 			"keys": append([]map[string]string{key}, issuer.extraKeys...),
 		})
 	})
@@ -285,7 +285,7 @@ func TestVerifyRejects(t *testing.T) {
 // An issuer whose own metadata names someone else is not one whose keys can be trusted for it
 func TestNewVerifierRejectsMismatchedMetadata(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:errchkjson // The test values always encode
 			"issuer":   "https://elsewhere.example",
 			"jwks_uri": "https://elsewhere.example/.well-known/jwks.json",
 		})
@@ -306,7 +306,7 @@ func TestNewVerifierRejectsCrossOriginKeySet(t *testing.T) {
 
 	var issuer *httptest.Server
 	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:errchkjson // The test values always encode
 			"issuer":   issuer.URL,
 			"jwks_uri": target.URL,
 		})
@@ -331,7 +331,7 @@ func TestNewVerifierRejectsCrossOriginKeySetRedirect(t *testing.T) {
 	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:errchkjson // The test values always encode
 				"issuer":   issuer.URL,
 				"jwks_uri": issuer.URL + "/.well-known/jwks.json",
 			})
@@ -445,10 +445,10 @@ func TestNewVerifierAcceptsAnIssuerWithAPath(t *testing.T) {
 	var server *httptest.Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /realms/demo/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": server.URL + "/realms/demo", "jwks_uri": server.URL + "/realms/demo/certs"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": server.URL + "/realms/demo", "jwks_uri": server.URL + "/realms/demo/certs"}) //nolint:errchkjson // The test values always encode
 	})
 	mux.HandleFunc("GET /realms/demo/certs", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{ //nolint:errchkjson // The test values always encode
 			"kty": "RSA", "kid": "k",
 			"n": base64.RawURLEncoding.EncodeToString(private.N.Bytes()),
 			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(private.E)).Bytes()),
