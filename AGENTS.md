@@ -139,6 +139,30 @@ install /tmp/golangci-lint-${VERSION}-linux-amd64/golangci-lint /usr/local/bin
 make lint
 ```
 
+## Updating the base images
+
+Every `FROM` in the `Dockerfile` is pinned by digest, in the form `image:tag@sha256:...`. Builds use the digest and ignore the tag, which is only there to show the version, so always change the two together.
+
+Update them when you update the other dependencies, and whenever `go.mod` moves to a newer Go version than the `golang` image has. `apt-get` still installs the current version of libvips and its libraries in every build, but the packages that come with the base images, such as glibc, only change when the digests do.
+
+1. Pick the new tags, all for the same Debian release. Like Go modules, they should be at least 7 days old, unless you need a security fix sooner:
+   - `golang:<version>-trixie`, with the Go version in `go.mod` or a newer one
+   - `debian:trixie-<date>-slim`, with the latest date
+   - `gcr.io/distroless/base-debian13:nonroot`, which has no versioned tags
+2. Get the digest of each one. This command prints the digest that covers every architecture, which is the one to use, because the digest of a single architecture breaks the release build for the other:
+
+   ```sh
+   go run github.com/google/go-containerregistry/cmd/crane@v0.22.1 digest debian:trixie-slim
+   ```
+
+3. Replace the tags and the digests in the `Dockerfile`. Always update `debian` and `distroless` together: the image gets glibc from the first and the loader that starts it from the second, and provino doesn't start if their versions differ.
+4. Build the image and check that provino starts in it. The last command prints the options of the health check when all the libraries load:
+
+   ```sh
+   docker build -t provino-test .
+   docker run --rm provino-test healthcheck -h
+   ```
+
 ## Git
 
 Do not stage or unstage changes unless the user explicitly asks you to.

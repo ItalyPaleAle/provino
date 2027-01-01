@@ -134,6 +134,8 @@ Each forward attempt and compensation gets `actors.workflowTimeout` as its execu
 
 `images.maxConcurrentEncodes` sets the workflow's per-host worker budget. Francis shares it across every step's queue and mirrors it as a placement hint, so work can move to another host.
 
+Tasks over that budget aren't queued on the host. They wait in the database until the host polls for work again, which it does every 500 ms (`defaultAlarmsPollInterval`). A job with more variants than the budget waits for a poll before each round, so a long interval makes it slow even on an idle host. An external Francis runtime has its own `alarmsPollInterval`, which is 1.5 seconds by default.
+
 The source cache is per host. A task that runs away from the host that prepared the job downloads the source into its own cache, and the sweeper removes that copy after twice `actors.workflowTimeout`. libvips reads the cached file by its path, so the source never sits in the Go heap. An encode that fails because a sweep removed the file is retried, which downloads it again.
 
 `actors.completedWorkflowRetention` applies to completed, failed and cancelled journals, and to the image actor's history. Once it passes, the status endpoint returns `404`, and the manifest in object storage remains the durable record.

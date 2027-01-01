@@ -281,6 +281,10 @@ func (h *Host) runFrancisHost(ctx context.Context) error {
 	}
 }
 
+// How often the host looks for work that couldn't start as soon as it was created, and for retries that are due
+// When a job has more variants than `images.maxConcurrentEncodes`, each round of them waits for the next poll, so a long interval makes those jobs slow even though the host is idle
+const defaultAlarmsPollInterval = 500 * time.Millisecond
+
 // Create the host that runs the actor runtime inside this process
 // This process is both the actor host and its own control plane, which is why it's the one that needs a database
 // It also returns the function that watches the management API's certificate, which is nil unless the API loads one from a folder
@@ -289,8 +293,6 @@ func newEmbeddedHost(cfg *config.Config, logger *slog.Logger, pollIntervalOverri
 	if err != nil {
 		return nil, nil, err
 	}
-
-	pollInterval := utils.PositiveOr(pollIntervalOverride, 30*time.Second)
 
 	// The runtime PSK derives the cluster CA the hosts use to authenticate each other with mTLS, which only matters once a second instance shares the same database
 	hostOpts := []local.HostOption{
@@ -301,8 +303,7 @@ func newEmbeddedHost(cfg *config.Config, logger *slog.Logger, pollIntervalOverri
 		local.WithLogger(logger.With(slog.String("scope", "actor-host"))),
 		// Zero keeps Francis' default
 		local.WithHostHealthCheckDeadline(healthCheckDeadlineOverride),
-		local.WithAlarmsPollInterval(pollInterval),
-		local.WithAlarmsFetchAheadInterval(pollInterval),
+		local.WithAlarmsPollInterval(utils.PositiveOr(pollIntervalOverride, defaultAlarmsPollInterval)),
 		providerOpt,
 	}
 

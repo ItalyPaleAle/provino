@@ -3,9 +3,9 @@
 # Thumbnails are generated with libvips through cgo, so the binary is dynamically linked and needs the libvips shared libraries at runtime
 # The runtime image is still distroless: the libraries are copied in from a Debian stage and the final image carries them without a shell or a package manager
 # It has to be the "base" variant rather than "static" because the binary needs glibc, and that glibc has to match the one the libraries were built against
-# That is why all three stages are pinned to the same Debian release: golang:*-trixie and debian:trixie-slim are Debian 13, as is distroless base-debian13
+# That is why all three stages are on the same Debian release: golang:*-trixie and debian:trixie-*-slim are Debian 13, as is distroless base-debian13
 
-FROM golang:1.27-trixie AS builder
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS builder
 
 # Set by the build workflow to stamp version information into the binary
 ARG BUILD_LDFLAGS=""
@@ -27,7 +27,7 @@ ENV CGO_ENABLED=1
 RUN go build -ldflags "${BUILD_LDFLAGS}" -trimpath -o /out/provino ./cmd/provino
 
 # This stage collects libvips and everything it needs into /runtime, which is the tree the final image is built from
-FROM debian:trixie-slim AS runtime-deps
+FROM debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime-deps
 
 # libvips42t64 is the libvips runtime, and the libheif AV1 encoder plugin is what makes AVIF output work
 RUN apt-get update && \
@@ -94,7 +94,7 @@ done
 install -d -o 65532 -g 65532 /runtime/var/lib/provino
 EOF
 
-FROM gcr.io/distroless/base-debian13:nonroot
+FROM gcr.io/distroless/base-debian13:nonroot@sha256:90ec1ffea069bc956aefca8e868eaf22db7126950e25fc63913c07a5c518ec75
 
 # Ownership is preserved from the stage above
 COPY --from=runtime-deps /runtime /

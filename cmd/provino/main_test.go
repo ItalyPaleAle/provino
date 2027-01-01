@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -267,7 +268,7 @@ func testAJobSurvivesAKilledProcess(t *testing.T, sameAddress bool) {
 	}
 	second.waitReady(t, baseURL)
 
-	// The new host picks the job up once the next poll for due alarms finds its retry, which may also wait for the killed host's registration to expire, and with the production intervals takes up to about a minute
+	// The new host picks the job up once the next poll for due alarms finds its retry, which waits for the killed host's registration to expire, and takes about 20 seconds
 	select {
 	case id := <-delivered:
 		assert.Equal(t, accepted.JobID+".image.optimized", id, "the event was redelivered as a different message")
@@ -293,6 +294,38 @@ func testAJobSurvivesAKilledProcess(t *testing.T, sameAddress bool) {
 
 	second.signal(t, syscall.SIGTERM)
 	assert.Equal(t, 0, second.wait(t))
+}
+
+// The variants over the limit of concurrent encodes start as soon as the others are done
+// They used to wait for a poll that ran every 30 seconds, which only the binary shows because the other tests set a shorter interval
+func TestVariantsOverTheEncodeLimitDoNotStall(t *testing.T) {
+	dir := t.TempDir()
+	cfg := map[string]any{
+		"auth":   map[string]any{"apiKeys": []any{map[string]any{"id": "test", "key": testAPIKey, "scopes": []any{"server"}}}},
+		"images": map[string]any{"maxConcurrentEncodes": 1},
+	}
+	baseURL := useFreePorts(t, cfg)
+	writeConfig(t, dir, cfg)
+	p := startProvino(t, dir)
+	p.waitReady(t, baseURL)
+
+	variants := make([]variant.Spec, 4)
+	for i := range variants {
+		variants[i] = variant.Spec{Format: variant.FormatWebP, Quality: 80, Size: variant.Resolution{Width: 100 * (i + 1)}}
+	}
+	c, err := client.New(baseURL, client.WithAPIKey(testAPIKey))
+	require.NoError(t, err)
+	imageID := uuid.NewV4().String()
+	accepted, err := c.Upload(t.Context(), client.UploadMetadata{Namespace: "default", ImageID: imageID, Variants: variants}, bytes.NewReader(testJPEG(t, 900, 600)))
+	require.NoError(t, err)
+
+	// It takes about 2 seconds, and would take 90 if each of the last three variants waited for 30
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	job, err := c.WaitForJob(ctx, "default", imageID, accepted.JobID, 100*time.Millisecond)
+	require.NoError(t, err, "the job stalled")
+	assert.Equal(t, client.JobCompleted, job.Status, job.Error)
+	assert.Equal(t, len(variants), job.Completed)
 }
 
 // Draining the host through the management API makes the process exit with a non-zero code, so a supervisor that only restarts failed processes starts a new one
