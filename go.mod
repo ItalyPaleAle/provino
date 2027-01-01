@@ -13,7 +13,7 @@ tool (
 )
 
 require (
-	github.com/davidbyttow/govips/v2 v2.20.0
+	github.com/davidbyttow/govips/v2 v2.21.0
 	github.com/italypaleale/francis v0.4.3
 	github.com/italypaleale/go-kit v1.9.3
 	github.com/jinzhu/copier v0.4.0

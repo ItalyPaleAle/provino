@@ -72,6 +72,25 @@ func TestVerifierHMAC(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	// Without a limit, a request with thousands of fake signatures would keep the receiver busy
+	t.Run("refuses too many signatures", func(t *testing.T) {
+		// A malformed entry, an empty one, and a well-formed one that doesn't match all count
+		for _, entry := range []string{"v1 ", "v1, ", "v1," + strings.Repeat("A", 43) + "= "} {
+			err := v.Verify(t.Context(), signedHeader(vectorID, timestamp, strings.Repeat(entry, maxSignatures-1)+vectorSignature), []byte(vectorBody))
+			require.NoError(t, err, entry)
+
+			err = v.Verify(t.Context(), signedHeader(vectorID, timestamp, strings.Repeat(entry, maxSignatures)+vectorSignature), []byte(vectorBody))
+			require.ErrorIs(t, err, ErrInvalidSignature, entry)
+		}
+	})
+
+	t.Run("refuses a truncated signature", func(t *testing.T) {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(vectorSignature, "v1,"))
+		require.NoError(t, err)
+		err = v.Verify(t.Context(), signedHeader(vectorID, timestamp, "v1,"+base64.StdEncoding.EncodeToString(raw[:16])), []byte(vectorBody))
+		require.ErrorIs(t, err, ErrInvalidSignature)
+	})
+
 	t.Run("refuses a changed body", func(t *testing.T) {
 		err := v.Verify(t.Context(), signedHeader(vectorID, timestamp, vectorSignature), []byte(`{"test": 1}`))
 		require.ErrorIs(t, err, ErrInvalidSignature)

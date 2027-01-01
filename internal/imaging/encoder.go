@@ -61,6 +61,19 @@ func Startup(ctx context.Context, opts Options) error {
 			MaxCacheSize:     0,
 			MaxCacheMem:      0,
 		})
+		if err != nil {
+			return
+		}
+
+		// libvips picks a loader from the file's content, which an uploader controls, so a file made to pass for an accepted format could otherwise reach any loader it was built with
+		// Some of those aren't safe with untrusted files: an SVG, for example, can embed the other images in its folder, which in the source cache belong to other tenants
+		// Blocking them all and allowing the ones provino needs also covers the loaders a later version of libvips adds
+		vips.SetOperationBlocked("VipsForeignLoad", true)
+		vips.SetOperationBlocked("VipsForeignLoadJpeg", false)
+		vips.SetOperationBlocked("VipsForeignLoadPng", false)
+		vips.SetOperationBlocked("VipsForeignLoadWebp", false)
+		// AVIF, HEIC and HEIF share this one
+		vips.SetOperationBlocked("VipsForeignLoadHeif", false)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to initialize libvips: %w", err)
@@ -170,16 +183,31 @@ func (e *Encoder) SourceSize(ctx context.Context, source string) (Resolution, er
 		return Resolution{}, err
 	}
 
-	// The thumbnail operation recognizes exactly the files the encoder does, and it applies the orientation the way the variants do
-	// It's lazy, so a thumbnail that's never exported decodes no pixels, and nothing is decoded before the size is checked against the pixel limit
-	// govips' plain file loader is no use here, since it reads the whole file into memory first
-	probe, err := vips.NewThumbnailWithSizeFromFile(source, unconstrainedDimension, unconstrainedDimension, vips.InterestingNone, vips.SizeDown)
+	// Only the header is read here, because this is what the pixel limit is checked against, so no pixels may be decoded before it returns
+	// The thumbnail operation is no use for that: it decodes the whole image into memory to turn one whose orientation asks for it
+	// The parameters are built from scratch because the defaults reject files with minor damage, which the encoder accepts
+	params := &vips.ImportParams{}
+	params.Access.Set(vips.AccessSequential)
+	header, err := vips.LoadImageFromFileDirect(source, params)
 	if err != nil {
 		return Resolution{}, fmt.Errorf("failed to read the size of the source image: %w", errors.Join(ErrSourceUnreadable, err))
 	}
-	defer probe.Close()
+	defer header.Close()
 
-	return Resolution{Width: probe.Width(), Height: probe.Height()}, nil
+	// The stored size is the one before the orientation is applied, so a quarter turn swaps the sides
+	size := Resolution{
+		Width:  header.Width(),
+		Height: header.Height(),
+	}
+	if swapsSides(header.Orientation()) {
+		size.Width, size.Height = size.Height, size.Width
+	}
+	return size, nil
+}
+
+// Report whether an EXIF orientation turns the image by a quarter, which the last four of its eight values do
+func swapsSides(orientation int) bool {
+	return orientation >= 5 && orientation <= 8
 }
 
 // Encode the resized image in the requested format

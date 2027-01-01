@@ -36,6 +36,7 @@ func TestDetect(t *testing.T) {
 		"heic":                       {header: ftyp("heic", "mif1", "heic"), format: "heic", contentType: "image/heic"},
 		"heic as a compatible brand": {header: ftyp("mif1", "heic"), format: "heic", contentType: "image/heic"},
 		"generic heif":               {header: ftyp("mif1", "miaf"), format: "heif", contentType: "image/heif"},
+		"largest ftyp box":           {header: append([]byte{0, 0, 0x08, 0}, []byte("ftypavif\x00\x00\x00\x00")...), format: "avif", contentType: "image/avif"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -55,6 +56,12 @@ func TestDetect(t *testing.T) {
 		"mp4":               ftyp("isom", "iso2", "mp41"),
 		"truncated ftyp":    []byte("\x00\x00\x00\x18ftypav"),
 		"short ftyp size":   append([]byte{0, 0, 0, 8}, []byte("ftypavif\x00\x00\x00\x00")...),
+		"large ftyp size":   append([]byte{0, 0, 0x08, 4}, []byte("ftypavif\x00\x00\x00\x00")...),
+		"uneven ftyp size":  append([]byte{0, 0, 0, 18}, []byte("ftypavif\x00\x00\x00\x00mi")...),
+		// The size of the box opens the file, and read as text it can start a file of another format
+		"svg passing for avif": []byte(`<!--ftypavif--><svg xmlns="http://www.w3.org/2000/svg"></svg>`),
+		"pdf passing for avif": []byte("%PDFftypavif\n%PDF-1.7\n"),
+		"ppm passing for avif": []byte("P6\n#ftypavif\n40 30\n255\n"),
 	}
 	for name, header := range rejected {
 		t.Run("rejects "+name, func(t *testing.T) {

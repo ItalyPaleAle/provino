@@ -217,6 +217,7 @@ Verify a request before trusting anything in it:
 1. Check that `webhook-timestamp` is within five minutes of your clock, which keeps a captured request from being replayed.
 2. Construct the signed message using the ID, timestamp, and exact body bytes before decoding the body.
 3. Verify the supported entries in `webhook-signature` using the algorithm for each version and the trusted keys for that algorithm. Use a constant-time comparison for HMAC and accept the signature check when any entry verifies.
+4. Limit how many signatures you check per request, and compute each secret's HMAC only once. Otherwise, anyone can slow your server down by sending a request with thousands of fake signatures. The Go package refuses requests with more than 16.
 
 ### Go
 

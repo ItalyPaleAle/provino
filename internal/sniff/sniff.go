@@ -30,6 +30,13 @@ func NormalizeFormat(format string) (string, bool) {
 // It's enough for every signature, including the brand list of an ISO media file
 const HeaderSize = 512
 
+// Bounds on the size of the "ftyp" box that opens an ISO media file, in bytes
+// The smallest holds the major brand and the minor version, and the largest is the one libvips recognizes
+const (
+	minFtypSize = 16
+	maxFtypSize = 2048
+)
+
 // Detect returns the format of a file from its leading bytes, along with its MIME type
 // It returns false when the bytes don't start a file in one of the accepted formats
 func Detect(header []byte) (format string, contentType string, ok bool) {
@@ -49,15 +56,18 @@ func Detect(header []byte) (format string, contentType string, ok bool) {
 //
 // The major brand names the specific format most of the time, but the generic image brands ("mif1", "msf1") leave it to the compatible brands, so every brand is considered: an AVIF brand anywhere makes the file AVIF, an HEVC brand makes it HEIC, and a file with only the generic brands is HEIF
 func detectISOMedia(header []byte) (string, string, bool) {
-	if len(header) < 16 || !bytes.Equal(header[4:8], []byte("ftyp")) {
+	if len(header) < minFtypSize || !bytes.Equal(header[4:8], []byte("ftyp")) {
 		return "", "", false
 	}
 
-	// The box declares its own size, which bounds the brand list, and a box claiming to be larger than what was read is cut to what's available
+	// The box declares its own size, in the four bytes that open the file, and the brands that fill it are four bytes each
+	// A size that can't be real is refused, because those bytes can also start a file of another format: "<!--ftypavif-->" opens a valid SVG
 	size := int(binary.BigEndian.Uint32(header[0:4]))
-	if size < 16 {
+	if size < minFtypSize || size > maxFtypSize || size%4 != 0 {
 		return "", "", false
 	}
+
+	// The size bounds the brand list, and a box larger than what was read is cut to what's available
 	size = min(size, len(header))
 
 	// The major brand is at 8, the minor version at 12, and the compatible brands follow in groups of four bytes

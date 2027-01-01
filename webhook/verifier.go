@@ -26,7 +26,11 @@ import (
 // DefaultTolerance is how far a request's timestamp may be from the receiver's clock before the request is refused as a replay
 const DefaultTolerance = 5 * time.Minute
 
-// Bounds on fetching a JWKS, so a misbehaving server can't make a receiver allocate or wait without limit
+// Most signatures a request may carry, which leaves room for a sender that is rotating its keys
+// Without a limit, anyone could keep the receiver busy with a request that carries thousands of fake signatures
+const maxSignatures = 16
+
+// Limits on fetching a JWKS, so a misbehaving server can't make a receiver allocate or wait without limit
 const (
 	jwksFetchTimeout = 10 * time.Second
 	jwksMaxBodySize  = 64 << 10 // 64KB
@@ -198,8 +202,12 @@ func (v *Verifier) Verify(ctx context.Context, header http.Header, body []byte) 
 		return ErrTimestampOutOfRange
 	}
 
+	signatures, err := parseSignatures(signatureHeader)
+	if err != nil {
+		return err
+	}
+
 	content := signedContent(id, timestamp, body)
-	signatures := strings.Fields(signatureHeader)
 	if v.keys.matches(content, signatures) {
 		return nil
 	}
@@ -244,36 +252,67 @@ func (v *Verifier) VerifyRequest(r *http.Request, maxBytes int64) ([]byte, error
 	return body, nil
 }
 
-// Report whether any signature in the header matches one of the keys
-func (keys verificationKeys) matches(content []byte, signatures []string) bool {
-	for _, entry := range signatures {
+// signature is one decoded entry of the webhook-signature header
+type signature struct {
+	version string
+	value   []byte
+}
+
+// Decode the entries of a webhook-signature header, leaving out the ones that are malformed
+func parseSignatures(header string) ([]signature, error) {
+	signatures := make([]signature, 0, 1)
+	count := 0
+	for entry := range strings.FieldsSeq(header) {
+		// Malformed entries count too, because going through thousands of them also takes time
+		count++
+		if count > maxSignatures {
+			return nil, fmt.Errorf("%w: the request carries more than %d signatures", ErrInvalidSignature, maxSignatures)
+		}
+
 		version, encoded, ok := strings.Cut(entry, ",")
 		if !ok {
 			continue
 		}
-		signature, err := base64.StdEncoding.DecodeString(encoded)
+
+		value, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
 			continue
 		}
 
-		switch version {
+		signatures = append(signatures, signature{version: version, value: value})
+	}
+
+	return signatures, nil
+}
+
+// Report whether any of the signatures matches one of the keys
+func (keys verificationKeys) matches(content []byte, signatures []signature) bool {
+	// The HMACs depend only on the content, so they're computed once however many signatures there are, and only when one could match
+	var macs [][]byte
+	for _, sig := range signatures {
+		switch sig.version {
 		case signatureVersionHMAC:
-			for _, key := range keys.hmac {
-				mac := hmac.New(sha256.New, key)
-				mac.Write(content)
-				if hmac.Equal(signature, mac.Sum(nil)) {
+			if len(sig.value) != sha256.Size {
+				continue
+			}
+
+			if macs == nil {
+				macs = keys.computeHMACs(content)
+			}
+			for _, mac := range macs {
+				if hmac.Equal(sig.value, mac) {
 					return true
 				}
 			}
 		case signatureVersionEd25519:
 			for _, key := range keys.ed25519 {
-				if ed25519.Verify(key, content, signature) {
+				if ed25519.Verify(key, content, sig.value) {
 					return true
 				}
 			}
 		case signatureVersionMLDSA:
 			for _, key := range keys.mldsa {
-				err = mldsa.Verify(key, content, signature, nil)
+				err := mldsa.Verify(key, content, sig.value, nil)
 				if err == nil {
 					return true
 				}
@@ -282,6 +321,17 @@ func (keys verificationKeys) matches(content []byte, signatures []string) bool {
 	}
 
 	return false
+}
+
+// Compute the HMAC of the content with every secret
+func (keys verificationKeys) computeHMACs(content []byte) [][]byte {
+	macs := make([][]byte, len(keys.hmac))
+	for i, key := range keys.hmac {
+		mac := hmac.New(sha256.New, key)
+		mac.Write(content)
+		macs[i] = mac.Sum(nil)
+	}
+	return macs
 }
 
 // jwksSource keeps the public keys of a JWKS, which a jwkfetch cache refreshes in the background

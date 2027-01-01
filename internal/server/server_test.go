@@ -664,6 +664,10 @@ func TestIngest(t *testing.T) {
 			image:  []byte("GIF89a not what we accept"),
 			status: http.StatusUnsupportedMediaType, code: "unsupported_format",
 		},
+		"an SVG that passes for an AVIF": {
+			image:  []byte(`<!--ftypavif--><svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"></svg>`),
+			status: http.StatusUnsupportedMediaType, code: "unsupported_format",
+		},
 		"an image with a valid signature that doesn't decode": {
 			image:  append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}, []byte("garbage")...),
 			status: http.StatusUnsupportedMediaType, code: "unreadable_image",

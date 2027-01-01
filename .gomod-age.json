@@ -6,6 +6,10 @@
   ],
   "allow": [
     {
+      "module": "github.com/davidbyttow/govips/v2",
+      "version": "v2.21.0"
+    },
+    {
       "module": "github.com/jwx-go/jwkfetch/v4",
       "version": "v4.1.0"
     },

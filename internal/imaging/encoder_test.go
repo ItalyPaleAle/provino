@@ -1,9 +1,14 @@
 package imaging
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/gif"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/davidbyttow/govips/v2/vips"
@@ -120,13 +125,19 @@ func TestEncoderGenerate(t *testing.T) {
 // Encode a JPEG whose pixels are stored at one size and whose EXIF orientation turns them by a quarter
 func testRotatedJPEG(t *testing.T, storedWidth int, storedHeight int) string {
 	t.Helper()
+	return testOrientedJPEG(t, storedWidth, storedHeight, 6)
+}
+
+// Encode a JPEG whose pixels are stored at one size, with the given EXIF orientation
+func testOrientedJPEG(t *testing.T, storedWidth int, storedHeight int, orientation int) string {
+	t.Helper()
 
 	img, err := vips.Black(storedWidth, storedHeight)
 	require.NoError(t, err)
 	defer img.Close()
 	err = img.ToColorSpace(vips.InterpretationSRGB)
 	require.NoError(t, err)
-	err = img.SetOrientation(6)
+	err = img.SetOrientation(orientation)
 	require.NoError(t, err)
 
 	params := vips.NewJpegExportParams()
@@ -240,6 +251,39 @@ func TestEncoderSourceSize(t *testing.T) {
 		assert.Equal(t, Resolution{Width: 600, Height: 800}, size)
 	})
 
+	// The job plans its variants from this size, so it has to be the one a variant that keeps the source's own pixels comes out at
+	t.Run("matches the size of a full-size variant in every orientation", func(t *testing.T) {
+		for orientation := 1; orientation <= 8; orientation++ {
+			source := testOrientedJPEG(t, 80, 60, orientation)
+			size, err := encoder.SourceSize(t.Context(), source)
+			require.NoError(t, err)
+
+			res, err := encoder.Generate(t.Context(), Request{
+				Source:     source,
+				Format:     FormatPNG,
+				Resolution: Resolution{Width: 1000, Height: 1000},
+				Fit:        FitContain,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, Resolution{Width: res.Width, Height: res.Height}, size, "orientation %d", orientation)
+		}
+	})
+
+	// The pixel limit is checked against this size, so reading it can't cost the memory the limit is there to bound
+	t.Run("decodes no pixels of a rotated source", func(t *testing.T) {
+		const width, height = 8000, 6000
+		source := testRotatedJPEG(t, width, height)
+
+		var before, after vips.MemoryStats
+		vips.ReadVipsMemStats(&before)
+		size, err := encoder.SourceSize(t.Context(), source)
+		require.NoError(t, err)
+		vips.ReadVipsMemStats(&after)
+
+		assert.Equal(t, Resolution{Width: height, Height: width}, size)
+		assert.Less(t, after.MemHigh-before.MemHigh, int64(width*height*3/10), "the image was decoded to read its size")
+	})
+
 	t.Run("empty source", func(t *testing.T) {
 		_, err := encoder.SourceSize(t.Context(), "")
 		require.ErrorIs(t, err, ErrInvalidRequest)
@@ -254,6 +298,64 @@ func TestEncoderSourceSize(t *testing.T) {
 		_, err := encoder.SourceSize(t.Context(), filepath.Join(t.TempDir(), "missing.orig"))
 		require.ErrorIs(t, err, ErrSourceUnreadable)
 	})
+}
+
+// libvips chooses a loader from the file's content, so a file in any other format has to be refused even when it gets past the format detection
+func TestEncoderOnlyLoadsTheAcceptedFormats(t *testing.T) {
+	encoder := newTestEncoder(t)
+
+	img, err := vips.Black(40, 30)
+	require.NoError(t, err)
+	defer img.Close()
+
+	accepted := map[string]func() ([]byte, *vips.ImageMetadata, error){
+		"jpeg": func() ([]byte, *vips.ImageMetadata, error) { return img.ExportJpeg(vips.NewJpegExportParams()) },
+		"png":  func() ([]byte, *vips.ImageMetadata, error) { return img.ExportPng(vips.NewPngExportParams()) },
+		"webp": func() ([]byte, *vips.ImageMetadata, error) { return img.ExportWebp(vips.NewWebpExportParams()) },
+		"avif": func() ([]byte, *vips.ImageMetadata, error) { return img.ExportAvif(vips.NewAvifExportParams()) },
+	}
+	for name, export := range accepted {
+		t.Run("accepts "+name, func(t *testing.T) {
+			data, _, err := export()
+			require.NoError(t, err)
+			size, err := encoder.SourceSize(t.Context(), testSourceFile(t, data))
+			require.NoError(t, err)
+			assert.Equal(t, Resolution{Width: 40, Height: 30}, size)
+		})
+	}
+
+	tiff, _, err := img.ExportTiff(vips.NewTiffExportParams())
+	require.NoError(t, err)
+	var gifData bytes.Buffer
+	err = gif.Encode(&gifData, image.NewPaletted(image.Rect(0, 0, 40, 30), color.Palette{color.Black}), nil)
+	require.NoError(t, err)
+
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30"/></svg>`
+	pixels := strings.Repeat("\x00", 40*30*3)
+	refused := map[string][]byte{
+		"svg":  []byte(svg),
+		"ppm":  []byte("P6\n40 30\n255\n" + pixels),
+		"gif":  gifData.Bytes(),
+		"tiff": tiff,
+		// These open with what an AVIF file has in the same place
+		"svg passing for avif": []byte("<!--ftypavif-->\n" + svg),
+		"ppm passing for avif": []byte("P6\n#ftypavif\n40 30\n255\n" + pixels),
+	}
+	for name, data := range refused {
+		t.Run("refuses "+name, func(t *testing.T) {
+			source := testSourceFile(t, data)
+			_, err := encoder.SourceSize(t.Context(), source)
+			require.ErrorIs(t, err, ErrSourceUnreadable)
+
+			_, err = encoder.Generate(t.Context(), Request{
+				Source:     source,
+				Format:     FormatPNG,
+				Resolution: Resolution{Width: 20, Height: 20},
+				Fit:        FitContain,
+			})
+			require.ErrorIs(t, err, ErrSourceUnreadable)
+		})
+	}
 }
 
 // A variant generated by a retried job must produce the same result
