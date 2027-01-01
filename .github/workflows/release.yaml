@@ -131,54 +131,35 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Set up Go
-        uses: actions/setup-go@v7.1.0
-        with:
-          go-version-file: 'go.mod'
-          # Do not cache in release workflows
-          cache: false
-
-      # The SBOM must describe the binary that ships, and that binary only exists inside the image, so it is copied out of the image just pushed rather than built again on the runner
-      - name: Extract the binary from the image
-        env:
-          IMAGE: ${{ needs.metadata.outputs.image }}
-          DIGEST: ${{ steps.docker-build-push.outputs.digest }}
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          set -eo pipefail
-
-          # A container that is created but never started is enough to copy a file out of, and the distroless image has nothing to start anyway
-          CONTAINER_ID=$(docker create --platform "${PLATFORM}" "${IMAGE}@${DIGEST}")
-          mkdir -p "${RUNNER_TEMP}/bin"
-          docker cp -L "${CONTAINER_ID}:/bin/provino" "${RUNNER_TEMP}/bin/provino"
-          docker rm "${CONTAINER_ID}"
-
-          # This fails if the file is not a Go binary, and logs the module list the SBOM is generated from
-          go version -m "${RUNNER_TEMP}/bin/provino"
-
-      # One CycloneDX SBOM per architecture, generated from the module list that Go embeds in the binary
-      # It lists the Go modules only: libvips and the other system libraries in the image come from Debian packages, which Go's build information does not record
+      # One CycloneDX SBOM per architecture, of everything in the image that was just pushed: the Go modules, which Go records in the binary, and the Debian packages, which the Dockerfile lists in /var/lib/dpkg/status.d
+      # Syft reads the image from a file, in a container without a network, so it never gets near the registry or the credentials this job is logged in with
       - name: Generate the SBOM
         env:
-          # Pinned to an exact release that is at least a week old
-          # `go install pkg@version` ignores this repo's go.mod and verifies the downloaded modules against sum.golang.org
-          CYCLONEDX_GOMOD_VERSION: "v1.12.0"
+          # Pinned by digest, to an exact release that is at least a week old
+          SYFT_IMAGE: "ghcr.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03"
+          IMAGE: ${{ needs.metadata.outputs.image }}
+          DIGEST: ${{ steps.docker-build-push.outputs.digest }}
           BUILD_VERSION: ${{ needs.metadata.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
         run: |
           set -eo pipefail
 
-          GOBIN="${RUNNER_TEMP}/tools" go install "github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@${CYCLONEDX_GOMOD_VERSION}"
+          docker pull --platform "${PLATFORM}" "${IMAGE}@${DIGEST}"
+          docker tag "${IMAGE}@${DIGEST}" provino:sbom
+          docker save --output "${RUNNER_TEMP}/image.tar" provino:sbom
 
-          # The image was built without the repository's .git folder, so the binary records its own version as "(devel)" and the release version is passed in instead
-          # cyclonedx-gomod reads the build settings from the binary, but takes the GOOS and GOARCH in package URLs from `go env`, so they are set to match the image's platform
           mkdir -p "${RUNNER_TEMP}/sbom"
-          GOOS="${PLATFORM%%/*}" GOARCH="${PLATFORM#*/}" "${RUNNER_TEMP}/tools/cyclonedx-gomod" bin \
-            -json \
-            -std \
-            -version "${BUILD_VERSION}" \
-            -output "${RUNNER_TEMP}/sbom/provino-${BUILD_VERSION}-${PLATFORM_PAIR}.cdx.json" \
-            "${RUNNER_TEMP}/bin/provino"
+          SBOM="${RUNNER_TEMP}/sbom/provino-${BUILD_VERSION}-${PLATFORM_PAIR}.cdx.json"
+          docker run --rm --network none --user "$(id -u):$(id -g)" --tmpfs /tmp:mode=1777 \
+            --env SYFT_CHECK_FOR_APP_UPDATE=false \
+            --volume "${RUNNER_TEMP}/image.tar:/image.tar:ro" \
+            "${SYFT_IMAGE}" scan docker-archive:/image.tar \
+            --source-name provino \
+            --source-version "${BUILD_VERSION}" \
+            --output cyclonedx-json > "${SBOM}"
+
+          # An SBOM that misses either kind of component would look complete, so check for one of each
+          jq -e 'any(.components[]; .name == "libvips42t64") and any(.components[]; .name == "github.com/italypaleale/francis")' "${SBOM}" > /dev/null
 
           ls -al "${RUNNER_TEMP}/sbom"
 
@@ -356,7 +337,7 @@ jobs:
           push-to-registry: true
 
   # provino is container-only, so the release marks the tag that the image and the chart published above were built from
-  # Its only assets are the SBOMs of the binary in each architecture's image
+  # Its only assets are the SBOMs of each architecture's image
   release:
     name: Publish release
     runs-on: ubuntu-26.04

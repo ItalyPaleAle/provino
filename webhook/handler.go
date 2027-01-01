@@ -58,6 +58,7 @@ func HandleAuthorize(v *Verifier, fn func(r *http.Request, ar *AuthorizeRequest)
 
 // HandleEvent returns a handler for a webhook endpoint, which verifies the request, decodes the Event provino delivers, and passes it to the callback
 // The request is verified with v, and answered 401 when no signature matches; v can be nil when provino sends an OAuth2 bearer token, which a middleware in front of the handler checks instead
+// With a verifier that has WithEndpoint, an event provino sent to another endpoint is answered 403
 // The callback gets the request for its context and headers, with the body already read; its webhook-id header stays the same across attempts, so it identifies a repeated delivery
 // The event is acknowledged with a 204 when the callback returns nil, and answered 500 when it returns an error, which makes provino retry the delivery; the error isn't sent, so the callback should log it
 // Deliveries are at least once, so the callback must be idempotent, and it should accept event types it doesn't know, because a newer provino may send more
@@ -67,6 +68,12 @@ func HandleEvent(v *Verifier, fn func(r *http.Request, e *Event) error) http.Han
 		status, err := readBody(w, r, v, &event)
 		if err != nil {
 			http.Error(w, err.Error(), status)
+			return
+		}
+
+		// The signature proves that provino sent the event, but not that it sent it here
+		if v != nil && v.endpoint != "" && event.Data.Endpoint != v.endpoint {
+			http.Error(w, "the event is for another endpoint", http.StatusForbidden)
 			return
 		}
 

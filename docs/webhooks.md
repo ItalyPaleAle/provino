@@ -40,6 +40,7 @@ The body follows the Standard Webhooks payload structure:
   "type": "image.optimized",
   "timestamp": "2026-10-11T10:11:14Z",
   "data": {
+    "endpoint": "app",
     "namespace": "default",
     "imageId": "0b8cb0f7-2a1a-4f0f-9a9e-2b3a3f2f5f2a",
     "jobId": "019a7c3e-5b2d-7f41-9c8a-2d4e6f8a0b1c",
@@ -50,6 +51,7 @@ The body follows the Standard Webhooks payload structure:
 }
 ```
 
+- `data.endpoint` is the name of the endpoint the event was sent to, as it appears in `notify.endpoints`. See [Checking the endpoint](#checking-the-endpoint).
 - `data.manifest` is the manifest the job wrote. On `image.failed` it's the manifest the image is left with, which is absent when the image had none.
 - `data.error` is set on `image.failed`. It starts with a code: `image_not_found` when the image's original doesn't exist, `unreadable_image` when it can't be decoded, or `job_failed` for any other reason. The details of a `job_failed` are in provino's log, under the same job ID.
 - `timestamp` is when the event happened, and it stays the same across delivery attempts: when the job completed, or for `image.failed`, when its failure freed the image for its next job.
@@ -219,6 +221,14 @@ Verify a request before trusting anything in it:
 3. Verify the supported entries in `webhook-signature` using the algorithm for each version and the trusted keys for that algorithm. Use a constant-time comparison for HMAC and accept the signature check when any entry verifies.
 4. Limit how many signatures you check per request, and compute each secret's HMAC only once. Otherwise, anyone can slow your server down by sending a request with thousands of fake signatures. The Go package refuses requests with more than 16.
 
+### Checking the endpoint
+
+Check that `data.endpoint` is the name of your own endpoint, and refuse the event if it isn't. Do this after verifying the signature.
+
+A valid signature proves that provino sent the event, but not that provino sent it to you. All endpoints that use `ed25519` or `mldsa` share one key, and so do `hmac` endpoints with the same secret. Without this check, anyone who runs one of those endpoints could forward an event they received to yours, and it would look genuine.
+
+Older versions of provino don't send `data.endpoint`. Upgrade provino before you turn this check on in your receivers, or they'll refuse every event.
+
 ### Go
 
 The `webhook` package implements all of the above. `HandleEvent` returns a handler that verifies the request, answering `401` when no signature matches, then decodes the event, passes it to your callback along with the request, and answers `204`:
@@ -226,12 +236,14 @@ The `webhook` package implements all of the above. `HandleEvent` returns a handl
 ```go
 import "github.com/italypaleale/provino/webhook"
 
+// WithEndpoint refuses events that provino sent to another endpoint: "app" is this endpoint's name in notify.endpoints
+
 // HMAC: list the secrets provino signs with
-verifier, err := webhook.NewVerifier(ctx, webhook.WithHMACSecrets(os.Getenv("PROVINO_WEBHOOK_SECRET")))
+verifier, err := webhook.NewVerifier(ctx, webhook.WithHMACSecrets(os.Getenv("PROVINO_WEBHOOK_SECRET")), webhook.WithEndpoint("app"))
 
 // Ed25519 and ML-DSA: trust the keys provino publishes and pick up rotated keys
 // The set is refreshed in the background until Close; a refresh that fails keeps the keys fetched last
-verifier, err := webhook.NewVerifier(ctx, webhook.WithJWKS("https://images.example.com/.well-known/provino-keys.json", nil))
+verifier, err := webhook.NewVerifier(ctx, webhook.WithJWKS("https://images.example.com/.well-known/provino-keys.json", nil), webhook.WithEndpoint("app"))
 defer verifier.Close(context.Background())
 
 http.HandleFunc("POST /hooks/provino", webhook.HandleEvent(verifier, func(r *http.Request, e *webhook.Event) error {
@@ -320,6 +332,10 @@ export async function POST(req: Request) {
   const body = await req.text();
   // Throws when the signature doesn't match or the timestamp is out of range
   const event = wh.verify(body, Object.fromEntries(req.headers)) as ProvinoEvent;
+  // Refuse an event that provino sent to another endpoint
+  if (event.data.endpoint !== "app") {
+    return new Response("the event is for another endpoint", { status: 403 });
+  }
   // ...
   return new Response(null, { status: 204 });
 }

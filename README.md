@@ -54,14 +54,22 @@ brew install vips
 go build -o provino ./cmd/provino
 ```
 
-This configuration runs everything locally: an API key for the backend, browser uploads decided by a static authorizer that generates two WebP variants, and storage on the local file system.
+Create an API key of your own, in a file called `api-key`:
+
+```sh
+echo "pvk_$(openssl rand -hex 24)" > api-key
+```
+
+This configuration runs everything locally: the API key you just created, browser uploads decided by a static authorizer that generates two WebP variants, and storage on the local file system. Only your own machine can connect to it.
 
 ```yaml
 # config.yaml
+server:
+  bind: 127.0.0.1
 auth:
   apiKeys:
     - id: dev
-      key: pvk_dev_0123456789abcdefghijklmnop
+      key: !file ./api-key
       scopes: [ingest, server]
 authorizer:
   type: static
@@ -80,12 +88,12 @@ storage:
 
 # Upload an image the way a browser does, then follow its job
 curl -s http://127.0.0.1:3000/v1/public/ingest \
-  -H "Authorization: Bearer pvk_dev_0123456789abcdefghijklmnop" \
+  -H "Authorization: Bearer $(cat api-key)" \
   -F 'image=@photo.jpg'
 # {"namespace":"default","imageId":"...","jobId":"...","status":"running",...}
 
 curl -s http://127.0.0.1:3000/v1/client/images/default/<imageId>/jobs/<jobId> \
-  -H "Authorization: Bearer pvk_dev_0123456789abcdefghijklmnop"
+  -H "Authorization: Bearer $(cat api-key)"
 ```
 
 Once the job completes, the manifest at `data/variants/default/<id[0:2]>/<id[2:4]>/<imageId>_manifest.json` lists every variant and its key.

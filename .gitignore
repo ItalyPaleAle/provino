@@ -1,6 +1,7 @@
 /scratch
 /scratchpad
 /config.yaml
+/api-key
 /config.*.yaml
 !/config.sample.yaml
 /data/

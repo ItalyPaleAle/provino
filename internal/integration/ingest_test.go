@@ -115,7 +115,7 @@ func testBrowserUploadDecidedByTheApplication(t *testing.T, authorizerAuth, rece
 	s := newStack(t, stackOptions{configure: withSignedApps(t, app.URL, rcv.URL, authorizerAuth, receiverAuth)})
 
 	// Both apps verify the request using the mixed key set the service publishes
-	v, err := webhook.NewVerifier(t.Context(), webhook.WithJWKS(s.baseURL+"/.well-known/provino-keys.json", nil))
+	v, err := webhook.NewVerifier(t.Context(), webhook.WithJWKS(s.baseURL+"/.well-known/provino-keys.json", nil), webhook.WithEndpoint("app"))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		err := v.Close(context.Background())

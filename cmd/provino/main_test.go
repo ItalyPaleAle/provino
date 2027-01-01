@@ -37,7 +37,8 @@ const (
 )
 
 // Read the configuration of the quick start out of the README, so the test fails when the README stops describing a configuration that works
-func readmeConfig(t *testing.T) map[string]any {
+// It's returned as the README has it, because decoding it would lose the `!file` tag that the key is read with
+func readmeConfig(t *testing.T) string {
 	t.Helper()
 
 	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
@@ -48,33 +49,30 @@ func readmeConfig(t *testing.T) map[string]any {
 	require.True(t, found, "the README has no YAML block starting with '# config.yaml', which this test reads the quick start from")
 	block, _, found = strings.Cut(block, "```")
 	require.True(t, found)
-
-	var cfg map[string]any
-	err = yaml.Unmarshal([]byte(block), &cfg)
-	require.NoError(t, err)
-	return cfg
-}
-
-// The first API key of a configuration
-func firstAPIKey(t *testing.T, cfg map[string]any) string {
-	t.Helper()
-
-	keys, ok := section(cfg, "auth")["apiKeys"].([]any)
-	require.True(t, ok && len(keys) > 0, "the configuration has no API keys")
-	key, ok := keys[0].(map[string]any)["key"].(string)
-	require.True(t, ok)
-	return key
+	return block
 }
 
 // The quick start of the README, step by step: the same configuration, the same upload a curl command sends, and the manifest at the path the README names
 func TestReadmeQuickStart(t *testing.T) {
 	dir := t.TempDir()
-	cfg := readmeConfig(t)
-	key := firstAPIKey(t, cfg)
+
+	// echo "pvk_$(openssl rand -hex 24)" > api-key
+	const key = "pvk_0123456789abcdef0123456789abcdef0123456789abcdef" //nolint:gosec // A test fixture, not a credential
+	err := os.WriteFile(filepath.Join(dir, "api-key"), []byte(key+"\n"), 0o600)
+	require.NoError(t, err)
 
 	// Only the ports change, since the defaults may be taken; the storage and the database keep their relative paths, which resolve inside the working folder
-	baseURL := useFreePorts(t, cfg)
-	writeConfig(t, dir, cfg)
+	// The README has to bind the server to the loopback interface, so trying provino out never opens it to the network
+	const bind = "server:\n  bind: 127.0.0.1\n"
+	cfg := readmeConfig(t)
+	require.Contains(t, cfg, bind)
+	ports := map[string]any{}
+	baseURL := useFreePorts(t, ports)
+	overrides, err := yaml.Marshal(ports)
+	require.NoError(t, err)
+	cfg = strings.Replace(cfg, bind, string(overrides), 1)
+	err = os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600)
+	require.NoError(t, err)
 
 	p := startProvino(t, dir)
 	p.waitReady(t, baseURL)
@@ -213,7 +211,7 @@ func testAJobSurvivesAKilledProcess(t *testing.T, sameAddress bool) {
 	t.Helper()
 
 	// The receiver fails every delivery until the first process is gone, so the job is still running when it's killed
-	verifier, err := webhook.NewVerifier(t.Context(), webhook.WithHMACSecrets(testWebhookSecret))
+	verifier, err := webhook.NewVerifier(t.Context(), webhook.WithHMACSecrets(testWebhookSecret), webhook.WithEndpoint("app"))
 	require.NoError(t, err)
 	var rejecting atomic.Bool
 	rejecting.Store(true)

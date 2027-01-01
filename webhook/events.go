@@ -34,6 +34,9 @@ type Event struct {
 
 // EventData describes the job an event is about
 type EventData struct {
+	// Name of the endpoint in provino's `notify.endpoints` that the event was sent to
+	// provino can sign for several endpoints with the same key, so this is what tells a receiver that the event was meant for it: see WithEndpoint
+	Endpoint string `json:"endpoint"`
 	// Namespace and ID of the image
 	Namespace string `json:"namespace"`
 	ImageID   string `json:"imageId"`

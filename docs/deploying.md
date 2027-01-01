@@ -10,7 +10,9 @@ docker build -t provino .
 
 The image is distroless and runs as a non-root user.
 
-Each [GitHub release](https://github.com/italypaleale/provino/releases) has a CycloneDX SBOM for the binary in each architecture's image, named `provino-<version>-linux-<arch>.cdx.json`. It lists the Go modules compiled into the binary, but not libvips and the other system libraries the image copies in from Debian. The SBOMs carry a build provenance attestation, which `gh attestation verify <file> --repo italypaleale/provino` checks.
+Each [GitHub release](https://github.com/italypaleale/provino/releases) has a CycloneDX SBOM for each architecture's image, named `provino-<version>-linux-<arch>.cdx.json`. It lists the Go modules compiled into provino and the Debian packages that libvips and the other system libraries come from. The SBOMs carry a build provenance attestation, which `gh attestation verify <file> --repo italypaleale/provino` checks.
+
+The image also lists its Debian packages where vulnerability scanners look for them, so you can scan it with a tool such as [Grype](https://github.com/anchore/grype) or [Trivy](https://github.com/aquasecurity/trivy). provino's own repository scans the latest release every week.
 
 The service reads its configuration from `PROVINO_CONFIG` if it's set, otherwise from `config.yaml` in the working directory, then `~/.provino/`, then `/etc/provino/`.
 

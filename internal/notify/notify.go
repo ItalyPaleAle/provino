@@ -129,6 +129,8 @@ func (n *Notifier) Deliver(ctx context.Context, endpointName string, deliveryID 
 		return fmt.Errorf("%w: %w: '%s'", ErrPermanent, ErrUnknownEndpoint, endpointName)
 	}
 
+	// The event names its endpoint, and the signature covers the body, so a receiver can tell an event meant for it from one another receiver passed on
+	event.Data.Endpoint = endpointName
 	body, err := json.Marshal(event)
 	if err != nil {
 		return fmt.Errorf("%w: failed to encode the event: %w", ErrPermanent, err)

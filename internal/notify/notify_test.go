@@ -71,6 +71,8 @@ func TestDeliverSendsASignedEvent(t *testing.T) {
 	got := <-received
 	assert.Equal(t, event.Type, got.Type)
 	assert.Equal(t, "job-1", got.Data.JobID)
+	// The signed body names the endpoint, which is how a receiver knows the event was meant for it
+	assert.Equal(t, "app", got.Data.Endpoint)
 	assert.JSONEq(t, `{"site":"x"}`, string(got.Data.Context))
 }
 

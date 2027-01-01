@@ -45,8 +45,9 @@ set -eux
 
 # libvips dlopens its format handlers from vips-modules-*, and libheif dlopens its codecs from libheif/plugins
 # Neither is reachable through ldd, so they are listed explicitly and their own dependencies are resolved alongside the binary's
-dlopened="$(ls /usr/lib/*/vips-modules-*/*.so /usr/lib/*/libheif/plugins/*.so 2>/dev/null || true)"
-test -n "${dlopened}"
+# AVIF and HEIC need the only libvips module that is copied: JPEG, PNG and WebP are built into libvips, and the other modules open formats provino doesn't accept, with libraries such as ImageMagick and Poppler
+# ls fails, and the build with it, when either pattern matches nothing
+dlopened="$(ls /usr/lib/*/vips-modules-*/vips-heif.so /usr/lib/*/libheif/plugins/*.so)"
 
 # curl is resolved the same way as the service binary, since it brings a TLS stack and a name-resolution stack of its own
 executables="/out/provino /usr/bin/curl"
@@ -66,6 +67,24 @@ executables="/out/provino /usr/bin/curl"
 mkdir -p /runtime
 for file in $(cat /tmp/closure) ${dlopened} /usr/bin/curl; do
     cp -L --parents "${file}" /runtime/
+done
+
+# Distroless images list their Debian packages in /var/lib/dpkg/status.d, where vulnerability scanners and SBOM tools look for them
+# The package of every copied file is added to that list, since nothing else in the image says which version of libvips, libheif or curl it has
+# The files of each package are listed too: a scanner that finds a library no package owns compares it with the upstream releases, and reports everything Debian has already patched
+records=/runtime/var/lib/dpkg/status.d
+mkdir -p "${records}"
+for file in $(cat /tmp/closure) ${dlopened} /usr/bin/curl; do
+    owner="$(dpkg -S "$(readlink -f "${file}")")"
+    package="${owner%%:*}"
+    if [ ! -e "${records}/${package}" ]; then
+        dpkg-query --status "${package}" > "${records}/${package}"
+        dpkg-query --control-show "${package}" md5sums > "${records}/${package}.md5sums"
+    fi
+
+    # Libraries are copied under the name of the symlink that programs load them by, which the package's own list doesn't have
+    path="$(readlink -f "$(dirname "${file}")")/$(basename "${file}")"
+    printf '%s  %s\n' "$(md5sum < "${file}" | cut -d ' ' -f 1)" "${path#/}" >> "${records}/${package}.md5sums"
 done
 
 # The dynamic loader is the one file left to the base image, since every binary in it is launched through that copy

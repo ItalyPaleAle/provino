@@ -189,4 +189,30 @@ func TestHandleEvent(t *testing.T) {
 		})
 		assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	})
+
+	// Another receiver can pass on an event it got, with its valid signature, when provino signs for both with the same key
+	t.Run("with a verifier for one endpoint", func(t *testing.T) {
+		v, err := NewVerifier(t.Context(), WithHMACSecrets(vectorSecret), WithEndpoint("app"))
+		require.NoError(t, err)
+
+		rec := serveEvent(signedRequest(t, `{"type":"image.stored","data":{"endpoint":"app"}}`), v, func(_ *http.Request, e *Event) error {
+			assert.Equal(t, "app", e.Data.Endpoint)
+			return nil
+		})
+		assert.Equal(t, http.StatusNoContent, rec.Code)
+
+		for _, other := range []string{`{"type":"image.stored","data":{"endpoint":"partner"}}`, body} {
+			rec = serveEvent(signedRequest(t, other), v, func(*http.Request, *Event) error {
+				t.Fatal("the callback must not be called")
+				return nil
+			})
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+		}
+
+		// The same verifier can serve the authorizer, whose requests name no endpoint
+		rec = serveAuthorize(signedRequest(t, authorizeBody), v, func(*http.Request, *AuthorizeRequest) (*AuthorizeResponse, bool, error) {
+			return &AuthorizeResponse{Namespace: "a"}, true, nil
+		})
+		assert.Equal(t, http.StatusOK, rec.Code)
+	})
 }

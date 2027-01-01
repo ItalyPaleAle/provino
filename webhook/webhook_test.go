@@ -385,6 +385,9 @@ func TestNewVerifierRequiresAKey(t *testing.T) {
 	_, err := NewVerifier(t.Context())
 	require.Error(t, err)
 
+	_, err = NewVerifier(t.Context(), WithHMACSecrets(vectorSecret), WithEndpoint(""))
+	require.Error(t, err)
+
 	_, err = NewVerifier(t.Context(), WithHMACSecrets("whsec_c2hvcnQ="))
 	require.ErrorContains(t, err, "at least 16 bytes")
 }

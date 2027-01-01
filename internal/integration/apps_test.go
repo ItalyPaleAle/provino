@@ -41,7 +41,7 @@ type receiver struct {
 func newHMACReceiver(t *testing.T) *receiver {
 	t.Helper()
 
-	v, err := webhook.NewVerifier(t.Context(), webhook.WithHMACSecrets(testWebhookSecret))
+	v, err := webhook.NewVerifier(t.Context(), webhook.WithHMACSecrets(testWebhookSecret), webhook.WithEndpoint("app"))
 	require.NoError(t, err)
 	r := newReceiver(t)
 	r.verifier.Store(v)

@@ -57,6 +57,7 @@ type Verifier struct {
 	jwksClient *http.Client
 	jwks       *jwksSource
 	tolerance  time.Duration
+	endpoint   string
 	now        func() time.Time
 }
 
@@ -138,6 +139,20 @@ func WithTolerance(tolerance time.Duration) VerifierOption {
 			return errors.New("the tolerance must be positive")
 		}
 		v.tolerance = tolerance
+		return nil
+	}
+}
+
+// WithEndpoint makes HandleEvent refuse the events provino sent to another endpoint, where name is this endpoint's name in provino's `notify.endpoints`
+// provino signs for all the endpoints that use Ed25519 or ML-DSA with the same key, so without this, any of them can pass on an event it received and it verifies here too
+// Only HandleEvent checks it: after calling Verify or VerifyRequest directly, compare the event's Data.Endpoint instead
+func WithEndpoint(name string) VerifierOption {
+	return func(v *Verifier) error {
+		if name == "" {
+			return errors.New("the endpoint's name is empty")
+		}
+
+		v.endpoint = name
 		return nil
 	}
 }
