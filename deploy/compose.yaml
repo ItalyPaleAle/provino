@@ -11,7 +11,7 @@ services:
     image: ghcr.io/italypaleale/provino:latest
     restart: unless-stopped
     ports:
-      # The container side is server.port, which defaults to 3000: changing that means changing it here and in the health check below
+      # The container side is server.port, which defaults to 3000: changing that means changing it here too
       - "3000:3000"
     environment:
       PROVINO_CONFIG: /etc/provino/config.yaml
@@ -30,9 +30,9 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # The image declares the same check, which is repeated here because it depends on the port above
+    # The image declares the same check, which is repeated here to give the first start more time
     healthcheck:
-      test: ["CMD", "/usr/bin/curl", "--fail", "--silent", "--show-error", "--max-time", "3", "http://127.0.0.1:3000/healthz"]
+      test: ["CMD", "/bin/provino", "healthcheck"]
       interval: 30s
       timeout: 5s
       # The first start migrates the actor database before the service answers

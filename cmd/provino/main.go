@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
@@ -35,6 +36,18 @@ import (
 // @name Authorization
 // @description `Bearer <token>`, where the token is a JWT from the configured issuer or an API key starting with `pvk_`
 func main() {
+	// Run a sub-command instead of the service when there's an argument
+	// The service itself takes none, and refusing the others keeps a misspelled health check from starting a second instance next to the one it should check
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(runHealthcheck(context.Background(), os.Args[2:], os.Stderr))
+		default:
+			fmt.Fprintf(os.Stderr, "Error: unexpected argument %q: run provino without arguments to start the service, or with 'healthcheck' to check one that is running\n", os.Args[1])
+			os.Exit(1)
+		}
+	}
+
 	// Init a logger used for initialization only, to report initialization errors
 	initLogger := slog.Default().
 		With(slog.String("app", buildinfo.AppName)).
@@ -42,10 +55,7 @@ func main() {
 
 	// Load config
 	cfg := config.Get()
-	err := configkit.LoadConfig(cfg, configkit.LoadConfigOpts{
-		EnvVar:  "PROVINO_CONFIG",
-		DirName: "provino",
-	})
+	err := loadConfig(cfg)
 	if err != nil {
 		ce, ok := errors.AsType[*configkit.ConfigError](err)
 		if ok {
@@ -233,6 +243,18 @@ func main() {
 
 	// Run all shutdown sequences
 	shutdowns.Run(log)
+}
+
+// Load the configuration file into cfg, from the path in the environment or from one of the default folders
+func loadConfig(cfg *config.Config) error {
+	err := configkit.LoadConfig(cfg, configkit.LoadConfigOpts{
+		EnvVar:  "PROVINO_CONFIG",
+		DirName: "provino",
+	})
+	if err != nil {
+		return fmt.Errorf("failed to load the configuration: %w", err)
+	}
+	return nil
 }
 
 type shutdownManager struct {

@@ -772,12 +772,14 @@ func (c *Config) validateServer() error {
 		return errors.New("configuration option 'server.writeTimeout' must be greater than zero")
 	}
 
-	return c.validateTLS()
+	_, err := c.TLSEnabled()
+	return err
 }
 
-// Validate the TLS options, so a server that was meant to serve TLS fails to start rather than quietly serving plain HTTP
+// TLSEnabled reports whether the API server serves TLS, which depends on the options and on the files next to the configuration
+// It fails on TLS options that are incomplete, so a server that was meant to serve TLS fails to start rather than quietly serving plain HTTP
 // The certificate itself is parsed when the server starts, which fails on a value that isn't one
-func (c *Config) validateTLS() error {
+func (c *Config) TLSEnabled() (bool, error) {
 	tlsCfg := c.Server.TLS
 
 	// PEM values take precedence over files, and one without the other can't make a certificate
@@ -785,9 +787,9 @@ func (c *Config) validateTLS() error {
 	hasKey := tlsCfg.KeyPEM != ""
 	switch {
 	case hasCert != hasKey:
-		return errors.New("configuration options 'server.tls.certPEM' and 'server.tls.keyPEM' must be set together")
+		return false, errors.New("configuration options 'server.tls.certPEM' and 'server.tls.keyPEM' must be set together")
 	case hasCert:
-		return nil
+		return true, nil
 	}
 
 	// Without PEM values the certificate is read from a folder: the one configured, or the one the configuration file is in
@@ -795,30 +797,30 @@ func (c *Config) validateTLS() error {
 	explicit := dir != ""
 	if !explicit {
 		if c.internal.configFileLoaded == "" {
-			return nil
+			return false, nil
 		}
 		dir = filepath.Dir(c.internal.configFileLoaded)
 	}
 
 	certFound, err := regularFileExists(filepath.Join(dir, tlsCertFileName))
 	if err != nil {
-		return fmt.Errorf("failed to look for the TLS certificate in '%s': %w", dir, err)
+		return false, fmt.Errorf("failed to look for the TLS certificate in '%s': %w", dir, err)
 	}
 	keyFound, err := regularFileExists(filepath.Join(dir, tlsKeyFileName))
 	if err != nil {
-		return fmt.Errorf("failed to look for the TLS key in '%s': %w", dir, err)
+		return false, fmt.Errorf("failed to look for the TLS key in '%s': %w", dir, err)
 	}
 
 	// Both files enable TLS, and neither leaves it off unless the folder was named explicitly, but one alone is a mistake either way
 	switch {
 	case certFound && keyFound:
-		return nil
+		return true, nil
 	case certFound || keyFound:
-		return fmt.Errorf("the folder '%s' contains only one of '%s' and '%s', which TLS needs both of", dir, tlsCertFileName, tlsKeyFileName)
+		return false, fmt.Errorf("the folder '%s' contains only one of '%s' and '%s', which TLS needs both of", dir, tlsCertFileName, tlsKeyFileName)
 	case explicit:
-		return fmt.Errorf("configuration option 'server.tls.path' names '%s', which doesn't contain '%s' and '%s'", dir, tlsCertFileName, tlsKeyFileName)
+		return false, fmt.Errorf("configuration option 'server.tls.path' names '%s', which doesn't contain '%s' and '%s'", dir, tlsCertFileName, tlsKeyFileName)
 	default:
-		return nil
+		return false, nil
 	}
 }
 

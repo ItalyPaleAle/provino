@@ -18,13 +18,14 @@ The service reads its configuration from `PROVINO_CONFIG` if it's set, otherwise
 
 The service answers `/healthz` as soon as its process does, and `/readyz` once its actor host has registered and it can run jobs, which is what a readiness probe should check.
 
-The container image declares a `HEALTHCHECK` that runs `curl` against `/healthz` on port 3000, the default of `server.port`. Running on another port means overriding the check along with the port:
+The container image declares a `HEALTHCHECK` that runs `provino healthcheck`. It reads the same configuration file as the service, so it finds the right port and uses TLS when the service does. After you change either of them, restart the service, or the check will look for it in the wrong place.
 
-```sh
-docker run -p 8080:8080 \
-  --health-cmd 'curl --fail --silent --max-time 3 http://127.0.0.1:8080/healthz' \
-  provino
-```
+You can also run the command yourself. It exits with `0` when the service is healthy, and otherwise prints the reason and exits with `1`. These are its options:
+
+- `-ready` checks `/readyz` instead of `/healthz`.
+- `-url https://images.example.com` checks another server, without reading the configuration.
+- `-insecure-skip-verify` accepts any TLS certificate from the server in `-url`. The local check always does, because the certificate is for the public name and not for `127.0.0.1`.
+- `-timeout 10s` changes how long it waits for an answer, which is 3 seconds by default.
 
 Ready-made deployments run the image unprivileged, with a read-only root file system:
 

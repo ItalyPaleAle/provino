@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -59,22 +60,12 @@ func startProvino(t *testing.T, dir string) *process {
 		t.Skip("skipped under the race detector: the francis peer server races with itself while shutting down")
 	}
 
-	exe, err := os.Executable()
-	require.NoError(t, err)
-
-	// The source cache defaults to a folder in the system temporary directory, which would be shared with every other process of the machine
-	tmp := filepath.Join(dir, "tmp")
-	err = os.MkdirAll(tmp, 0o750)
-	require.NoError(t, err)
-
-	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), exe) //nolint:gosec // The test binary runs itself
-	cmd.Dir = dir
-	cmd.Env = append(filteredEnv(), envRunMain+"=1", "TMPDIR="+tmp, "HOME="+dir)
+	cmd := provinoCommand(t, dir)
 	p := &process{cmd: cmd, output: &syncBuffer{}, exited: make(chan struct{})}
 	cmd.Stdout = p.output
 	cmd.Stderr = p.output
 
-	err = cmd.Start()
+	err := cmd.Start()
 	require.NoError(t, err)
 	go func() {
 		err := cmd.Wait()
@@ -98,6 +89,37 @@ func startProvino(t *testing.T, dir string) *process {
 	})
 
 	return p
+}
+
+// Run provino with arguments that make it exit by itself, in the working folder dir, and return its exit code and output
+func runProvino(t *testing.T, dir string, args ...string) (int, string) {
+	t.Helper()
+
+	cmd := provinoCommand(t, dir, args...)
+	output, err := cmd.CombinedOutput()
+	_, isExitError := errors.AsType[*exec.ExitError](err)
+	if !isExitError {
+		require.NoError(t, err)
+	}
+	return cmd.ProcessState.ExitCode(), string(output)
+}
+
+// Prepare a command that runs provino in the working folder dir
+func provinoCommand(t *testing.T, dir string, args ...string) *exec.Cmd {
+	t.Helper()
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+
+	// The source cache defaults to a folder in the system temporary directory, which would be shared with every other process of the machine
+	tmp := filepath.Join(dir, "tmp")
+	err = os.MkdirAll(tmp, 0o750)
+	require.NoError(t, err)
+
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), exe, args...) //nolint:gosec // The test binary runs itself
+	cmd.Dir = dir
+	cmd.Env = append(filteredEnv(), envRunMain+"=1", "TMPDIR="+tmp, "HOME="+dir)
+	return cmd
 }
 
 // The environment of this process, without the variables that would point provino at a configuration other than the test's

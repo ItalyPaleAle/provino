@@ -95,6 +95,10 @@ func TestValidateTLS(t *testing.T) {
 		cfg.SetLoadedConfigPath(filepath.Join(tlsFolder(t), "config.yaml"))
 		err := cfg.Validate(testLogger())
 		require.NoError(t, err)
+
+		enabled, err := cfg.TLSEnabled()
+		require.NoError(t, err)
+		assert.False(t, enabled)
 	})
 
 	t.Run("both PEM values", func(t *testing.T) {
@@ -103,6 +107,10 @@ func TestValidateTLS(t *testing.T) {
 		cfg.Server.TLS.KeyPEM = "key"
 		err := cfg.Validate(testLogger())
 		require.NoError(t, err)
+
+		enabled, err := cfg.TLSEnabled()
+		require.NoError(t, err)
+		assert.True(t, enabled)
 	})
 
 	t.Run("both files in the folder", func(t *testing.T) {
@@ -110,6 +118,10 @@ func TestValidateTLS(t *testing.T) {
 		cfg.Server.TLS.Path = tlsFolder(t, tlsCertFileName, tlsKeyFileName)
 		err := cfg.Validate(testLogger())
 		require.NoError(t, err)
+
+		enabled, err := cfg.TLSEnabled()
+		require.NoError(t, err)
+		assert.True(t, enabled)
 	})
 
 	failures := map[string]struct {

@@ -117,7 +117,7 @@ systemctl --user start provino
 
 ### Health checks
 
-The manifest carries a startup probe and a liveness probe, both running the `curl` the image already carries for its own `HEALTHCHECK`. `podman kube play` turns them into container health checks. The startup probe gives the first run time to migrate the actor database before the liveness probe starts counting failures.
+The manifest carries a startup probe and a liveness probe, both running `provino healthcheck`, the same command as the image's own `HEALTHCHECK`. `podman kube play` turns them into container health checks. The startup probe gives the first run time to migrate the actor database before the liveness probe starts counting failures.
 
 There is no readiness probe, because a pod Podman plays has no service in front of it to take the pod out of.
 

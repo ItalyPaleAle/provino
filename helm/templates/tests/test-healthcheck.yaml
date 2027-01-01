@@ -1,7 +1,7 @@
 {{- include "provino.validateValues" . -}}
 {{/*
 Requests the health endpoint through the Service, which proves that a replica is serving and that the Service routes to it
-It runs the curl the image carries for its own HEALTHCHECK, so it pulls nothing the release doesn't already use
+It runs the health check that's built into provino, so it pulls nothing the release doesn't already use
 Run it with: helm test <release>
 */}}
 apiVersion: v1
@@ -37,15 +37,12 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       command:
-        - /usr/bin/curl
+        - /bin/provino
       args:
-        - --fail
-        - --silent
-        - --show-error
-        - --max-time
-        - "10"
+        - healthcheck
+        - -timeout=10s
         {{- if include "provino.config.usesTLS" . }}
         {{- /* The certificate is issued for the public name, not for the Service's */}}
-        - --insecure
+        - -insecure-skip-verify
         {{- end }}
-        - {{ printf "%s://%s.%s.svc:%d/healthz" (ternary "https" "http" (eq (include "provino.config.usesTLS" .) "true")) (include "provino.fullname" .) .Release.Namespace (int .Values.service.port) | quote }}
+        - {{ printf "-url=%s://%s.%s.svc:%d" (ternary "https" "http" (eq (include "provino.config.usesTLS" .) "true")) (include "provino.fullname" .) .Release.Namespace (int .Values.service.port) | quote }}

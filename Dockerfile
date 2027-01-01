@@ -30,12 +30,10 @@ RUN go build -ldflags "${BUILD_LDFLAGS}" -trimpath -o /out/provino ./cmd/provino
 FROM debian:trixie-slim AS runtime-deps
 
 # libvips42t64 is the libvips runtime, and the libheif AV1 encoder plugin is what makes AVIF output work
-# curl is here for the HEALTHCHECK below, since a distroless image has no shell for Docker or Podman to run one in
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
       libvips42t64 \
-      libheif-plugin-aomenc \
-      curl && \
+      libheif-plugin-aomenc && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /out/provino /out/provino
@@ -49,32 +47,24 @@ set -eux
 # ls fails, and the build with it, when either pattern matches nothing
 dlopened="$(ls /usr/lib/*/vips-modules-*/vips-heif.so /usr/lib/*/libheif/plugins/*.so)"
 
-# curl is resolved the same way as the service binary, since it brings a TLS stack and a name-resolution stack of its own
-executables="/out/provino /usr/bin/curl"
-
-# ldd flattens the whole dependency tree, so one pass over the executables and the dlopened objects is the full closure
-{
-    for exe in ${executables}; do
-        ldd "${exe}"
-    done
-    for so in ${dlopened}; do
-        ldd "${so}"
-    done
-} | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break } }' | sort -u > /tmp/closure
+# ldd flattens the whole dependency tree, so one pass over the service binary and the dlopened objects is the full closure
+for object in /out/provino ${dlopened}; do
+    ldd "${object}"
+done | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break } }' | sort -u > /tmp/closure
 
 # --parents keeps each file at the path it was resolved from, which is what makes this work on any architecture
 # The service binary is left out because the final stage copies it from the build stage, to its own path
 mkdir -p /runtime
-for file in $(cat /tmp/closure) ${dlopened} /usr/bin/curl; do
+for file in $(cat /tmp/closure) ${dlopened}; do
     cp -L --parents "${file}" /runtime/
 done
 
 # Distroless images list their Debian packages in /var/lib/dpkg/status.d, where vulnerability scanners and SBOM tools look for them
-# The package of every copied file is added to that list, since nothing else in the image says which version of libvips, libheif or curl it has
+# The package of every copied file is added to that list, since nothing else in the image says which version of libvips or libheif it has
 # The files of each package are listed too: a scanner that finds a library no package owns compares it with the upstream releases, and reports everything Debian has already patched
 records=/runtime/var/lib/dpkg/status.d
 mkdir -p "${records}"
-for file in $(cat /tmp/closure) ${dlopened} /usr/bin/curl; do
+for file in $(cat /tmp/closure) ${dlopened}; do
     owner="$(dpkg -S "$(readlink -f "${file}")")"
     package="${owner%%:*}"
     if [ ! -e "${records}/${package}" ]; then
@@ -113,9 +103,9 @@ COPY --from=builder /out/provino /bin/provino
 USER nonroot
 WORKDIR /var/lib/provino
 
-# The port is the one `server.port` defaults to: an image that runs on another port needs the check overridden with it, which `docker run --health-cmd` and Podman's `--health-cmd` both take
-# curl's own timeout is shorter than the check's, so a hung request is reported as a failed check rather than killed as a timed-out one
+# The service checks itself, since a distroless image has no shell and no HTTP client to do it with
+# It reads the port, and whether to use TLS, from the same configuration as the service, so the check needs no changes when they do
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD [ "/usr/bin/curl", "--fail", "--silent", "--show-error", "--max-time", "3", "http://127.0.0.1:3000/healthz" ]
+    CMD [ "/bin/provino", "healthcheck" ]
 
 ENTRYPOINT [ "/bin/provino" ]

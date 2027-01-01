@@ -1,7 +1,7 @@
 # Pod definition for the provino service, played by the Quadlet unit next to this file
 #
 # It is written for a rootless Podman: every process in the pod runs as the unprivileged user the image was built for, the root file system is read-only, and no capability is kept
-# The same manifest is a valid Kubernetes pod, but Podman is what it is written against: the probes run `curl` because that is what `podman kube play` turns into a container health check most predictably
+# The same manifest is a valid Kubernetes pod, but Podman is what it is written against: the probes run a command because that is what `podman kube play` turns into a container health check most predictably
 ---
 apiVersion: v1
 kind: Secret
@@ -107,28 +107,22 @@ spec:
         # The root file system is read-only, and two things need somewhere to write: an object store reached over HTTP spools each upload to a temporary file before sending it, and every job caches the source image its variants are encoded from
         - name: tmp
           mountPath: /tmp
-      # Both probes call a health endpoint with the `curl` the image carries for its own HEALTHCHECK
-      # The startup probe calls /readyz, which answers once the actor host has registered, so it's what gives the first run room to migrate the actor database before the liveness probe starts counting failures
+      # Both probes run provino's own health check, like the image's HEALTHCHECK
+      # The startup probe calls /readyz, which succeeds once the actor host has registered, so it's what gives the first run room to migrate the actor database before the liveness probe starts counting failures
       startupProbe:
         exec:
           command:
-            - /usr/bin/curl
-            - --fail
-            - --silent
-            - --max-time
-            - "3"
-            - http://127.0.0.1:3000/readyz
+            - /bin/provino
+            - healthcheck
+            - -ready
         periodSeconds: 2
+        timeoutSeconds: 5
         failureThreshold: 30
       livenessProbe:
         exec:
           command:
-            - /usr/bin/curl
-            - --fail
-            - --silent
-            - --max-time
-            - "3"
-            - http://127.0.0.1:3000/healthz
+            - /bin/provino
+            - healthcheck
         periodSeconds: 30
         timeoutSeconds: 5
         failureThreshold: 3
@@ -145,7 +139,7 @@ spec:
   volumes:
     - name: config
       secret:
-        name: provino-config
+        secretName: provino-config
     - name: data
       persistentVolumeClaim:
         claimName: provino-data
