@@ -260,7 +260,7 @@ func testVerifierJWKSRefreshesOnUnknownKey(t *testing.T, key func(string) (JWK, 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fetches.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(published.Load())
+		_ = json.NewEncoder(w).Encode(published.Load()) //nolint:errchkjson // The test values always encode
 	}))
 	t.Cleanup(server.Close)
 
@@ -313,7 +313,7 @@ func TestVerifierJWKSKeepsKeysWhenRefreshesFail(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(JWKS{Keys: []JWK{NewEd25519JWK("k1", public)}})
+		_ = json.NewEncoder(w).Encode(JWKS{Keys: []JWK{NewEd25519JWK("k1", public)}}) //nolint:errchkjson // The test values always encode
 	}))
 	t.Cleanup(server.Close)
 

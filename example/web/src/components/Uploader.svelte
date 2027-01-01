@@ -25,7 +25,7 @@
   <fieldset class="profiles">
     <legend class="visually-hidden">Profile</legend>
     {#each config.profiles as p (p.id)}
-      <label class="profile" class:selected={profile === p.id}>
+      <label class={["profile", { selected: profile === p.id }]}>
         <input type="radio" name="profile" value={p.id} bind:group={profile} />
         <span><strong>{p.label}</strong><small>{p.description}</small></span>
       </label>
@@ -33,8 +33,7 @@
   </fieldset>
 
   <label
-    class="drop"
-    class:over={dragging}
+    class={["drop", { over: dragging }]}
     ondragover={(e) => {
       e.preventDefault();
       dragging = true;

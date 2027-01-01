@@ -35,7 +35,7 @@
 
 <div class="exchanges">
   {#each authorizations as a (a.id)}
-    {@const d = decision(a)}
+    {const d = $derived(decision(a))}
     <details class="exchange">
       <summary>
         <span class="time">{formatTime(a.receivedAt)}</span>

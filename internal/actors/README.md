@@ -142,7 +142,7 @@ The source cache is per host. A task that runs away from the host that prepared 
 
 `Host.Run` registers a Francis host at `actors.address`. A process that was killed leaves its registration behind until its last health check is older than the deadline (20 seconds), and Francis refuses another host at that address until then.
 
-With the embedded runtime, `Run` waits for that registration to expire instead of failing. A local Francis host that failed to register can't run again, because it has closed its provider, so `Run` creates a new one for every attempt, once a second, for up to one and a half deadlines. After that the registration belongs to a host that's still sending health checks, and `Run` returns the error.
+With the embedded runtime, Francis waits for that registration to expire instead of failing: it tries again every 2 seconds, for up to the deadline plus 2 seconds, and the host isn't ready meanwhile. A registration that outlasts the wait belongs to a host that's still sending health checks, so `Run` returns the error and names `actors.address`. Shutting down during the wait is a clean exit.
 
 ## Tests
 

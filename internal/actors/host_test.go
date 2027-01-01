@@ -90,6 +90,34 @@ func TestHostWaitsForAStaleRegistrationToExpire(t *testing.T) {
 	host.waitForJob(t, imageID, jobID, StatusCompleted)
 }
 
+// Shutting down while the host waits for a stale registration to expire is a clean exit rather than a failure
+func TestHostStopsCleanlyWhileWaitingForARegistration(t *testing.T) {
+	host := newTestHost(t, testHostOptions{healthCheckDeadline: testHealthCheckDeadline})
+	plantRegistration(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- host.Run(ctx)
+	}()
+
+	// Give the host time to be refused, while the registration is still far from expiring
+	select {
+	case err := <-runErrCh:
+		t.Fatalf("the host stopped while another registration held its address: %v", err)
+	case <-time.After(testHealthCheckDeadline / 2):
+	}
+
+	cancel()
+	select {
+	case err := <-runErrCh:
+		require.NoError(t, err)
+	case <-time.After(testHealthCheckDeadline):
+		t.Fatal("the host didn't stop while waiting for the other registration to expire")
+	}
+}
+
 // A registration that keeps sending health checks belongs to a host that's still running, so the host gives up once no stale registration could have lasted that long
 func TestHostGivesUpOnALiveRegistration(t *testing.T) {
 	host := newTestHost(t, testHostOptions{healthCheckDeadline: testHealthCheckDeadline})
@@ -126,8 +154,8 @@ func TestHostGivesUpOnALiveRegistration(t *testing.T) {
 		t.Fatal("the host kept waiting for a registration that never expires")
 	}
 
-	// Giving up any sooner could fail a restart whose stale registration was about to expire
-	assert.GreaterOrEqual(t, time.Since(start), testHealthCheckDeadline+testHealthCheckDeadline/2)
+	// Giving up sooner than the deadline could fail a restart whose stale registration was about to expire
+	assert.GreaterOrEqual(t, time.Since(start), testHealthCheckDeadline)
 
 	select {
 	case <-host.Ready():

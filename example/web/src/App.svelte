@@ -91,7 +91,7 @@
 
     <nav class="tabs" aria-label="Recorded data">
       {#each tabs as t (t.id)}
-        <button class:active={tab === t.id} aria-current={tab === t.id} onclick={() => (tab = t.id)}>
+        <button class={{ active: tab === t.id }} aria-current={tab === t.id} onclick={() => (tab = t.id)}>
           {t.label} <span class="count">{t.count()}</span>
         </button>
       {/each}
