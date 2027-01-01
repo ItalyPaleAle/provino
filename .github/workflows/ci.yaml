@@ -27,6 +27,11 @@ jobs:
         with:
           go-version-file: 'go.mod'
 
+      # Validates that actions.lock is correct
+      # Update it with `gh actions-lock`
+      - name: Verify the lockfile
+        uses: github/gh-actions-lock@verify/v0.5.1
+
       - name: Install libvips
         # libheif-plugin-aomenc is the AV1 encoder libvips uses to write AVIF
         run: |
