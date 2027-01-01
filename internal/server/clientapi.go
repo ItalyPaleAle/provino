@@ -43,6 +43,7 @@ const maxClientRequestSize = 64 << 10 // 64KB
 //	@Failure		413			{object}	client.Error
 //	@Failure		415			{object}	client.Error
 //	@Failure		422			{object}	client.Error
+//	@Failure		503			{object}	client.Error
 //	@Router			/v1/client/upload [post]
 func (s *Server) RouteUpload(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()

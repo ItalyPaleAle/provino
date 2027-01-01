@@ -93,8 +93,9 @@ persistence:
 # It holds the source image each running job caches, because storage.sourceCache defaults to a folder in it, and the files uploads are spooled to on their way to object storage
 # Everything in it can be downloaded again, so it is an emptyDir rather than part of the data volume
 tmp:
-  # Leave room for several concurrent jobs and uploads of images.maxUploadSize
-  sizeLimit: 2Gi
+  # Each upload can take up to twice config.images.maxUploadSize, so the default config.images.maxConcurrentUploads of 64 needs 4 GB, and the rest is for the images of waiting jobs
+  # Kubernetes evicts a pod that goes over, so change this together with those two options
+  sizeLimit: 5Gi
   # "Memory" makes it a tmpfs, whose contents count against the container's memory limit
   medium: ""
 

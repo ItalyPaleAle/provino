@@ -25,8 +25,15 @@ const (
 	stepRelease  = "release"
 )
 
-// ErrorImageNotFound starts the error of a job whose original doesn't exist, so a receiver can tell it apart from a failure worth retrying
-const ErrorImageNotFound = "image_not_found"
+// Codes that start the error of a failed job, so a receiver can tell why it failed
+const (
+	// ErrorImageNotFound means the image's original doesn't exist
+	ErrorImageNotFound = "image_not_found"
+	// ErrorUnreadableImage means the image's original can't be decoded
+	ErrorUnreadableImage = "unreadable_image"
+	// ErrorJobFailed means the job failed for any other reason, which only the log says
+	ErrorJobFailed = "job_failed"
+)
 
 // Status of a job
 type Status string

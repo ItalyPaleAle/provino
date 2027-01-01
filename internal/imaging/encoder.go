@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"github.com/davidbyttow/govips/v2/vips"
@@ -155,7 +156,7 @@ func (e *Encoder) Generate(ctx context.Context, req Request) (Result, error) {
 	img, err := vips.NewThumbnailWithSizeFromFile(req.Source, width, height, crop, vips.SizeDown)
 	if err != nil {
 		// The source image never changes once it's uploaded, so a load failure is permanent rather than something to retry
-		return Result{}, fmt.Errorf("failed to generate variant: %w", errors.Join(ErrSourceUnreadable, err))
+		return Result{}, fmt.Errorf("failed to generate variant: %w: %s", ErrSourceUnreadable, vipsMessage(err))
 	}
 	defer img.Close()
 
@@ -190,7 +191,7 @@ func (e *Encoder) SourceSize(ctx context.Context, source string) (Resolution, er
 	params.Access.Set(vips.AccessSequential)
 	header, err := vips.LoadImageFromFileDirect(source, params)
 	if err != nil {
-		return Resolution{}, fmt.Errorf("failed to read the size of the source image: %w", errors.Join(ErrSourceUnreadable, err))
+		return Resolution{}, fmt.Errorf("failed to read the size of the source image: %w: %s", ErrSourceUnreadable, vipsMessage(err))
 	}
 	defer header.Close()
 
@@ -243,10 +244,17 @@ func (e *Encoder) export(img *vips.ImageRef, req Request) ([]byte, error) {
 		return nil, fmt.Errorf("%w: unsupported image format '%s'", ErrInvalidRequest, req.Format)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to encode variant as %s: %w", req.Format, err)
+		return nil, fmt.Errorf("failed to encode variant as %s: %s", req.Format, vipsMessage(err))
 	}
 
 	return buf, nil
+}
+
+// Return what libvips said about a failure, without the Go stack trace govips adds to every error
+// The trace only shows provino's own calls, and it would end up in the log and in the job's stored state each time
+func vipsMessage(err error) string {
+	message, _, _ := strings.Cut(err.Error(), "\nStack:\n")
+	return strings.TrimSpace(message)
 }
 
 // Validate the request, catching the combinations libvips would either reject or silently reinterpret

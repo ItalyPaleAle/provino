@@ -325,6 +325,25 @@ func TestValidateAuth(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	// Without authentication anyone can use the whole API, so a deployment that left it off by mistake has to say so
+	t.Run("warns when authentication is disabled", func(t *testing.T) {
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{
+			Level: slog.LevelWarn,
+		}))
+
+		cfg := validConfigForTest()
+		err := cfg.Validate(logger)
+		require.NoError(t, err)
+		assert.NotContains(t, logs.String(), "auth.none.enabled")
+
+		cfg = GetDefaultConfig()
+		cfg.Auth.None.Enabled = true
+		err = cfg.Validate(logger)
+		require.NoError(t, err)
+		assert.Contains(t, logs.String(), "auth.none.enabled")
+	})
+
 	// An empty server scope is allowed, but it opens the client API to every caller, so it's worth a warning
 	t.Run("warns about an empty server scope", func(t *testing.T) {
 		var logs bytes.Buffer
@@ -829,6 +848,10 @@ func TestValidateErrors(t *testing.T) {
 		{
 			name:    "negative concurrency",
 			updater: func(c *Config) { c.Images.MaxConcurrentEncodes = -1 },
+		},
+		{
+			name:    "no concurrent uploads",
+			updater: func(c *Config) { c.Images.MaxConcurrentUploads = 0 },
 		},
 	}
 

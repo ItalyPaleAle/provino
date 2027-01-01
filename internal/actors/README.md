@@ -69,7 +69,7 @@ flowchart LR
 
 Every step after `manifest` is optional or can't fail, so a failed notification or cleanup never unwinds stored variants.
 
-The job service maps Francis' journal to the job status: running, suspended and compensating instances are `running` (as is an active job with no journal yet), completed ones are `completed`, and failed or cancelled ones are `failed`, with the cause as the error.
+The job service maps Francis' journal to the job status: running, suspended and compensating instances are `running` (as is an active job with no journal yet), completed ones are `completed`, and failed or cancelled ones are `failed`. The error a caller sees starts with a code: `image_not_found`, `unreadable_image`, or `job_failed` for everything else. The full reason only goes to the log, because it can name files, storage and hosts.
 
 ## Durable data flow
 
@@ -124,7 +124,7 @@ A failed job leaves the image as it found it. Compensations run in reverse step 
 
 The management API (`actors.management`) can act on a job's workflow instance directly, and every action lands on a path this workflow already handles:
 
-- A cancelled instance unwinds through the same compensations as a failed one, and the job service reports it as `failed` with the instance's cause as the error.
+- A cancelled instance unwinds through the same compensations as a failed one, and the job service reports it as `failed`, with the error `job_failed`.
 - A suspended instance hasn't ended, so `heal` keeps its image busy until it resumes or ends.
 - Draining a host makes `Host.Run` return `ErrAdministrativeDrain`, and the process exits. Its workflow tasks are delivered again to another host, or to the same one once it restarts.
 

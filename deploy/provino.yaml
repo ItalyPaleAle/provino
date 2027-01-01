@@ -152,8 +152,8 @@ spec:
     # Backed by disk rather than by memory, so a burst of uploads doesn't come out of the container's memory limit
     # It holds the source image each running job caches under `storage.sourceCache`, which defaults here, and the spool files of a storage backend reached over HTTP: with the file system backend configured above there are none of the latter, because that one writes its temporary file next to the object it is writing
     # Everything in here can be downloaded again, which is why it is an emptyDir rather than part of the data volume: losing it costs one download per job that was running
-    # The size covers several concurrent jobs and uploads of `images.maxUploadSize`, which is what bounds one cached source and one spool file
+    # Each upload can take up to twice `images.maxUploadSize`, so the default `images.maxConcurrentUploads` of 64 needs 4 GB, and the rest is for the images of waiting jobs
     # Podman treats the limit as advisory, since it backs this with a volume rather than with a sized file system
     - name: tmp
       emptyDir:
-        sizeLimit: 1Gi
+        sizeLimit: 5Gi

@@ -103,7 +103,7 @@ One volume holds everything the service persists: the uploaded originals, the ge
 
 `/tmp` is a separate `emptyDir`, backed by disk rather than by memory so that a burst of uploads doesn't come out of the container's memory limit. It holds the source cache: each running job keeps a copy of the original its variants are encoded from, and an upload leaves one there as it streams in. Uploads to S3 or Vercel Blob are also spooled through `/tmp`, while the file system storage configured above writes its temporary files inside the data volume instead.
 
-Nothing in `/tmp` has to survive a restart. Its 1Gi limit covers several concurrent jobs and uploads of `images.maxUploadSize`.
+Nothing in `/tmp` has to survive a restart. Its 5Gi limit leaves room for 64 uploads at once, which is the default of `images.maxConcurrentUploads`, and for the images of waiting jobs: see [Temporary disk space](../docs/deploying.md#temporary-disk-space).
 
 The container is limited to 2 CPUs and 2Gi of memory. `images.maxConcurrentEncodes` follows the CPU limit when it's unset, so the pod encodes two variants at once, and each can take up to about 1 GB: raise the two limits together, as [Memory](../docs/deploying.md#memory) explains.
 

@@ -75,10 +75,11 @@ func GetDefaultConfig() *Config {
 			Variants:  "./data/variants",
 		},
 		Images: ConfigImages{
-			MaxUploadSize:   32 << 20, // 32MB
-			MaxSourcePixels: 50_000_000,
-			MaxVariants:     48,
-			MaxResolution:   8192,
+			MaxUploadSize:        32 << 20, // 32MB
+			MaxSourcePixels:      50_000_000,
+			MaxVariants:          48,
+			MaxResolution:        8192,
+			MaxConcurrentUploads: 64,
 		},
 	}
 }

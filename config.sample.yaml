@@ -342,6 +342,14 @@ images:
   ## Default: 8192
   #maxResolution: 8192
 
+  ## images.maxConcurrentUploads (number)
+  ## Description:
+  ##   Maximum number of uploads each instance handles at once, through both `/v1/public/ingest` and `/v1/client/upload`
+  ##   An upload over the limit gets `503 too_many_uploads` with a `Retry-After` header. A browser caller can use at most half of the limit, so one user can't keep everyone else from uploading.
+  ##   Each upload can take up to twice `images.maxUploadSize` in the system's temporary folder, so leave room there for this many: 4 GB with the defaults.
+  ## Default: 64
+  #maxConcurrentUploads: 64
+
   ## images.maxConcurrentEncodes (number)
   ## Description:
   ##   Maximum number of encoding tasks Francis runs on each host at once.

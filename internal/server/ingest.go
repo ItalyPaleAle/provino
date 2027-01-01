@@ -35,6 +35,7 @@ import (
 //	@Failure		422			{object}	client.Error
 //	@Failure		429			{object}	client.Error
 //	@Failure		502			{object}	client.Error
+//	@Failure		503			{object}	client.Error
 //	@Router			/v1/public/ingest [post]
 func (s *Server) RouteIngest(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()

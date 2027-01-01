@@ -420,6 +420,12 @@ type ConfigImages struct {
 	// +default 8192
 	MaxResolution int `yaml:"maxResolution"`
 
+	// Maximum number of uploads each instance handles at once, through both `/v1/public/ingest` and `/v1/client/upload`
+	// An upload over the limit gets `503 too_many_uploads` with a `Retry-After` header. A browser caller can use at most half of the limit, so one user can't keep everyone else from uploading.
+	// Each upload can take up to twice `images.maxUploadSize` in the system's temporary folder, so leave room there for this many: 4 GB with the defaults.
+	// +default 64
+	MaxConcurrentUploads int `yaml:"maxConcurrentUploads"`
+
 	// Maximum number of encoding tasks Francis runs on each host at once.
 	// Encoding is CPU- and memory-bound, so this bounds the resources a burst of jobs can consume while allowing excess tasks to move to another host.
 	// Variants are encoded one per thread, so this is the only concurrency knob: libvips itself is configured to use a single thread per operation.
@@ -840,6 +846,8 @@ func (c *Config) validateAuth(logger *slog.Logger) error {
 		if strings.TrimSpace(c.Auth.None.Subject) == "" {
 			return errors.New("configuration option 'auth.none.subject' is required when 'auth.none.enabled' is set")
 		}
+
+		logger.Warn("⚠️ Authentication is disabled by the configuration option 'auth.none.enabled', so anyone who can reach this service can use it: this is meant for development only")
 		return nil
 	}
 	if !jwtEnabled && !apiKeysEnabled {
@@ -1410,6 +1418,9 @@ func (c *Config) validateImages() error {
 	}
 	if c.Images.MaxResolution <= 0 {
 		return errors.New("configuration option 'images.maxResolution' must be greater than zero")
+	}
+	if c.Images.MaxConcurrentUploads <= 0 {
+		return errors.New("configuration option 'images.maxConcurrentUploads' must be greater than zero")
 	}
 	if c.Images.MaxConcurrentEncodes < 0 {
 		return errors.New("configuration option 'images.maxConcurrentEncodes' must not be negative")

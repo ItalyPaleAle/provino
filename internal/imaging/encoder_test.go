@@ -292,6 +292,9 @@ func TestEncoderSourceSize(t *testing.T) {
 	t.Run("unreadable source", func(t *testing.T) {
 		_, err := encoder.SourceSize(t.Context(), testSourceFile(t, []byte("hello world, this is not an image")))
 		require.ErrorIs(t, err, ErrSourceUnreadable)
+		// What libvips said is kept for the log, without the stack trace govips adds
+		require.ErrorContains(t, err, "not a known file format")
+		assert.NotContains(t, err.Error(), "goroutine")
 	})
 
 	t.Run("missing source", func(t *testing.T) {

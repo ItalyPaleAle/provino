@@ -665,8 +665,6 @@ func (w *jobWorkflowHandlers) cleanupFailed(ctx context.Context, compensation fr
 		w.runtime.Log.WarnContext(ctx, "Failed to release the image of a failed job; the image actor will notice on its own", slog.String("jobId", req.JobID), slog.Any("error", err))
 	}
 
-	cause := failureMessage(compensation.Cause())
-
 	// The failure event carries the manifest the image is left with, which is the one the job found
 	if req.Notify != nil {
 		var previous *manifest.Manifest
@@ -687,7 +685,7 @@ func (w *jobWorkflowHandlers) cleanupFailed(ctx context.Context, compensation fr
 		}
 
 		event := webhook.Event{Type: webhook.EventImageFailed, Timestamp: timestamp, Data: w.eventData(req, previous)}
-		event.Data.Error = cause
+		event.Data.Error = failureMessage(compensation.Cause())
 		err = w.deliver(ctx, req, event)
 		if err != nil {
 			// The delivery is retried a few times, and then given up on so the job can finish unwinding
@@ -699,9 +697,10 @@ func (w *jobWorkflowHandlers) cleanupFailed(ctx context.Context, compensation fr
 	}
 
 	w.runtime.Metrics.RecordJobCompleted(ctx, string(StatusFailed))
+	// The log has the full reason, which the event and the job's status leave out
 	w.runtime.Log.InfoContext(ctx, "Job failed",
 		slog.String("jobId", req.JobID),
-		slog.String("error", cause),
+		slog.String("error", compensation.Cause()),
 	)
 	return nil
 }
@@ -734,14 +733,17 @@ func decodeRequest(task francisworkflow.Task) (JobRequest, string, uuid.UUID, er
 	return req, req.Namespace, imageID, nil
 }
 
-// Turn the cause Francis records for a failed job into the message a caller sees
-// A missing original is reported by its code, so a receiver can match it without parsing the engine's wording around it
+// Turn the cause Francis records for a failed job into the message a caller sees, which starts with a code
+// The cause is the text of the error that failed the job, which can name files, storage and hosts, so none of it is passed on
 func failureMessage(cause string) string {
-	idx := strings.Index(cause, ErrorImageNotFound)
-	if idx >= 0 {
-		return cause[idx:]
+	switch {
+	case strings.Contains(cause, ErrorImageNotFound):
+		return ErrorImageNotFound + ": the image has no original, or it has no manifest and the request didn't name its sourceFormat"
+	case strings.Contains(cause, imaging.ErrSourceUnreadable.Error()):
+		return ErrorUnreadableImage + ": the image's original can't be decoded"
+	default:
+		return ErrorJobFailed + ": provino couldn't finish the job"
 	}
-	return cause
 }
 
 // Build the manifest of an image whose original is stored and that has no variants yet

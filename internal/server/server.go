@@ -214,16 +214,24 @@ func (s *Server) initAppServer() (err error) {
 	limitIngest := middlewareRateLimit(s.ingestLimiter)
 	limitStatus := middlewareRateLimit(s.statusLimiter)
 
+	// Uploads are also limited by how many are in progress on this instance, whoever they come from
+	// That's checked before the rate limit, so an upload refused for it doesn't use up the caller's budget
+	// A browser caller can hold only half of the room, so one user with many slow uploads can't keep everyone else out, while backends are trusted with all of it
+	maxUploads := cfg.Images.MaxConcurrentUploads
+	uploads := newUploadLimiter(maxUploads)
+	limitBrowserUploads := uploads.Middleware((maxUploads + 1) / 2)
+	limitClientUploads := uploads.Middleware(maxUploads)
+
 	// The public routes are the only ones browsers call, so they're the only ones that answer cross-origin requests
 	public := http.NewServeMux()
 	if s.authorizer != nil {
-		public.Handle("POST /v1/public/ingest", requireIngest(limitIngest(http.HandlerFunc(s.RouteIngest))))
+		public.Handle("POST /v1/public/ingest", requireIngest(limitBrowserUploads(limitIngest(http.HandlerFunc(s.RouteIngest)))))
 	}
 	public.Handle("GET /v1/public/images/{namespace}/{imageId}/jobs/{jobId}", requireIngest(limitStatus(http.HandlerFunc(s.RoutePublicJobStatus))))
 	mux.Handle("/v1/public/", middlewareCORS(cfg.Server.CORSAllowedOrigins)(public))
 
 	// The client API is trusted with every namespace, so it's held to the server scope
-	mux.Handle("POST /v1/client/upload", requireServer(http.HandlerFunc(s.RouteUpload)))
+	mux.Handle("POST /v1/client/upload", requireServer(limitClientUploads(http.HandlerFunc(s.RouteUpload))))
 	mux.Handle("POST /v1/client/optimize", requireServer(http.HandlerFunc(s.RouteOptimize)))
 	mux.Handle("GET /v1/client/images/{namespace}/{imageId}/jobs/{jobId}", requireServer(limitStatus(http.HandlerFunc(s.RouteClientJobStatus))))
 

@@ -88,6 +88,8 @@ Only `/v1/public/*` answers cross-origin requests.
 
 Uploads are rate-limited per caller, based on the token's subject. The defaults is 10/minute, with a burst of 30/minute, which lets a user drop a folder of photos in at once. Tune them with `rateLimit.rate`, `rateLimit.per` and `rateLimit.burst`.
 
+provino also limits how many uploads each instance handles at once, from browsers and backends together: 64 by default. An upload over the limit gets `503 too_many_uploads` with a `Retry-After` header, so the client should wait that many seconds and send it again. One browser user can take up at most half of the limit, which leaves room for everyone else. Change it with `images.maxConcurrentUploads`.
+
 Job status lookups, on both `/v1/public/images/…/jobs/…` and `/v1/client/images/…/jobs/…`, are rate-limited per caller too, with a budget of their own so polling never uses up the uploads': 600/minute by default, with a burst of 300, which lets a browser poll every job of a folder it just uploaded. Tune them with `rateLimit.status.rate`, `rateLimit.status.per` and `rateLimit.status.burst`. A throttled lookup gets `429 rate_limited` with a `Retry-After` header, and the Go client's `WaitForJob` simply polls again at its next interval.
 
 When the service runs behind a load balancer or a reverse proxy, list the addresses it connects from in `server.trustedProxies`. Provino reads the client's address from `X-Forwarded-For`, or from `Forwarded` when that's missing, and from `X-Real-IP` only when the request carries neither, since a proxy that maintains one of the lists passes `X-Real-IP` through as the client sent it.
@@ -125,6 +127,7 @@ The address is the one other hosts dial, so each instance needs its own. When th
 | Setting | Default | What it bounds |
 | --- | --- | --- |
 | `images.maxConcurrentEncodes` | The number of CPUs the process can use, which follows a container's CPU limit | How many variants a host encodes at once, and so how much memory it needs: see [Memory](#memory). Work beyond it waits or moves to another host |
+| `images.maxConcurrentUploads` | 64 | How many uploads an instance handles at once, and so how much temporary disk space they need: see [Temporary disk space](#temporary-disk-space) |
 | `actors.workflowTimeout` | 10 minutes | How long one attempt at a step may run. The job deadline is 6x the workflow timeout |
 
 ### Memory
@@ -162,6 +165,12 @@ To size a host, take the figure for the largest sources and variants it may get,
 - About 1.7 GB for any source and variant, with `images.maxSourcePixels` lowered to 10 megapixels.
 
 When the hosts have less memory than they need, set `images.maxConcurrentEncodes` lower, or lower `images.maxSourcePixels` to the largest images you expect.
+
+### Temporary disk space
+
+While an image uploads, provino keeps a copy of it in the [source cache](#the-source-cache) and, when the originals are stored in S3 or Vercel Blob, a second copy in the system's temporary folder. Both are in `/tmp` in a container. With the defaults, 64 uploads of 32 MB need up to 4 GB.
+
+The copy in the source cache stays until the image's job ends, so leave some extra room for jobs that are waiting for their turn. The Helm chart and the Podman files allow 5 GB. If you have less, lower `images.maxConcurrentUploads` or `images.maxUploadSize`.
 
 ### Status retention
 

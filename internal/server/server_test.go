@@ -634,6 +634,15 @@ func TestIngest(t *testing.T) {
 		assert.Equal(t, "image_exists", errorCode(t, rec))
 	})
 
+	// The image library's errors name files on this host and come with a stack trace, which are no business of a browser
+	t.Run("doesn't say why an image can't be decoded", func(t *testing.T) {
+		ts := newTestServer(t, testServerOptions{})
+		body, contentType := uploadBody(t, nil, append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}, []byte("garbage")...))
+		rec := ts.do(t, newRequest(t, http.MethodPost, "/v1/public/ingest", browserKey, body, contentType))
+		assert.Equal(t, http.StatusUnsupportedMediaType, rec.Code)
+		assert.Equal(t, client.Error{Code: "unreadable_image", Message: "Uploaded image cannot be decoded"}, decodeBody[client.Error](t, rec))
+	})
+
 	failures := map[string]struct {
 		prepare  func(ts *testServer)
 		key      string
@@ -771,6 +780,52 @@ func TestIngest(t *testing.T) {
 }
 
 // Browsers call only the public routes, so only those answer cross-origin requests
+// An upload that stops arriving times out, and the error Go reports for it names the address of this host
+func TestIngestTimeoutHidesTheHostAddress(t *testing.T) {
+	ts := newTestServer(t, testServerOptions{})
+	srv := httptest.NewUnstartedServer(ts.handler)
+	srv.Config.ReadTimeout = 200 * time.Millisecond
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	body, contentType := uploadBody(t, map[string]any{"context": map[string]any{"album": "1"}}, pngImage(t, 100, 100))
+	tests := map[string]struct {
+		// The upload stops right before this text
+		stopsAt string
+		code    string
+	}{
+		"before the metadata":      {stopsAt: "Content-Disposition", code: "invalid_body"},
+		"in the metadata":          {stopsAt: "album", code: "invalid_metadata"},
+		"before the image":         {stopsAt: `name="image"`, code: "invalid_body"},
+		"at the start of an image": {stopsAt: "IHDR", code: "invalid_body"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			sent := bytes.Index(body.Bytes(), []byte(tt.stopsAt))
+			require.Positive(t, sent)
+
+			// The request promises the whole body, so the server waits for the rest until it times out
+			pr, pw := io.Pipe()
+			t.Cleanup(func() { _ = pw.Close() })
+			go func() { _, _ = pw.Write(body.Bytes()[:sent]) }()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/public/ingest", pr)
+			require.NoError(t, err)
+			req.ContentLength = int64(body.Len())
+			req.Header.Set("Authorization", "Bearer "+browserKey)
+			req.Header.Set("Content-Type", contentType)
+
+			res, err := srv.Client().Do(req)
+			require.NoError(t, err)
+			defer res.Body.Close() //nolint:errcheck
+			var apiErr client.Error
+			err = json.NewDecoder(res.Body).Decode(&apiErr)
+			require.NoError(t, err)
+			assert.Equal(t, tt.code, apiErr.Code)
+			assert.Empty(t, apiErr.InnerError)
+		})
+	}
+}
+
 func TestCORSOnlyCoversThePublicRoutes(t *testing.T) {
 	ts := newTestServer(t, testServerOptions{})
 

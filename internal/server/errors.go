@@ -33,7 +33,8 @@ var (
 	errUnreadableImage   = httpserver.NewApiError("unreadable_image", http.StatusUnsupportedMediaType, "Uploaded image cannot be decoded")
 	errTooManyPixels     = httpserver.NewApiError("image_too_many_pixels", http.StatusUnprocessableEntity, "Uploaded image has more pixels than allowed")
 
-	errRateLimited = httpserver.NewApiError("rate_limited", http.StatusTooManyRequests, "Rate limit exceeded")
+	errRateLimited    = httpserver.NewApiError("rate_limited", http.StatusTooManyRequests, "Rate limit exceeded")
+	errTooManyUploads = httpserver.NewApiError("too_many_uploads", http.StatusServiceUnavailable, "Too many uploads are in progress, try again in a few seconds")
 
 	// The authorizer refused the upload, which is a decision about this caller rather than about its credentials
 	errUploadRefused    = httpserver.NewApiError("upload_refused", http.StatusForbidden, "The upload is not allowed")

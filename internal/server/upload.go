@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -119,8 +120,7 @@ func readMetadataPart(mr *multipart.Reader, maxSize int64, into any) (*multipart
 	if errors.Is(err, io.EOF) {
 		return nil, false, errMissingImage
 	} else if err != nil {
-		//nolint:wrapcheck
-		return nil, false, errInvalidBody.Clone(httpserver.WithInnerError(err))
+		return nil, false, bodyReadError(errInvalidBody, err)
 	}
 
 	if part.FormName() != metadataPartName {
@@ -131,8 +131,7 @@ func readMetadataPart(mr *multipart.Reader, maxSize int64, into any) (*multipart
 	data, err := io.ReadAll(io.LimitReader(part, maxSize+1))
 	_ = part.Close()
 	if err != nil {
-		//nolint:wrapcheck
-		return nil, true, errInvalidMetadata.Clone(httpserver.WithInnerError(err))
+		return nil, true, bodyReadError(errInvalidMetadata, err)
 	}
 	if int64(len(data)) > maxSize {
 		//nolint:wrapcheck
@@ -148,10 +147,19 @@ func readMetadataPart(mr *multipart.Reader, maxSize int64, into any) (*multipart
 	if errors.Is(err, io.EOF) {
 		return nil, true, errMissingImage
 	} else if err != nil {
-		//nolint:wrapcheck
-		return nil, true, errInvalidBody.Clone(httpserver.WithInnerError(err))
+		return nil, true, bodyReadError(errInvalidBody, err)
 	}
 	return part, true, nil
+}
+
+// bodyReadError completes the response for a body that couldn't be read with the reason
+// When the connection failed or timed out, the reason is left out, because a network error names the address of this host
+func bodyReadError(response ResponseError, err error) ResponseError {
+	_, isNetwork := errors.AsType[net.Error](err)
+	if isNetwork {
+		return response
+	}
+	return response.Clone(httpserver.WithInnerError(err))
 }
 
 // checkImagePart confirms a part is the image
@@ -175,8 +183,7 @@ func (s *Server) storeUpload(ctx context.Context, part *multipart.Part, in uploa
 	buffered := bufio.NewReaderSize(part, sniff.HeaderSize)
 	header, err := buffered.Peek(sniff.HeaderSize)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
-		//nolint:wrapcheck
-		return actors.JobSource{}, errInvalidBody.Clone(httpserver.WithInnerError(err))
+		return actors.JobSource{}, bodyReadError(errInvalidBody, err)
 	}
 	format, contentType, ok := sniff.Detect(header)
 	if !ok || !slices.Contains(in.allowedFormats, format) {
@@ -267,10 +274,11 @@ func (s *Server) measureUpload(ctx context.Context, tmp *os.File) (actors.JobSou
 		return actors.JobSource{}, fmt.Errorf("failed to close the uploaded copy: %w", err)
 	}
 
+	// The reason comes from the image library and can name files on this host, so it's logged rather than returned
 	size, err := s.measurer.SourceSize(ctx, tmp.Name())
 	if err != nil {
-		//nolint:wrapcheck
-		return actors.JobSource{}, errUnreadableImage.Clone(httpserver.WithInnerError(err))
+		slog.InfoContext(ctx, "Refused an upload that can't be decoded", slog.Any("error", err))
+		return actors.JobSource{}, errUnreadableImage
 	}
 
 	// The limit is on pixels rather than sides, because what decoding costs is the area, and a long panorama is as reasonable as a square

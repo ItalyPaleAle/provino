@@ -291,7 +291,7 @@ The identity provider has to trust the cluster's service account issuer for this
 | `persistence.accessModes` | list | `[ReadWriteOnce]` | Access modes of the claim. |
 | `persistence.size` | string | `10Gi` | Size of the claim. |
 | `persistence.annotations` | object | `{}` | Extra annotations for the claim. |
-| `tmp.sizeLimit` | string | `2Gi` | Size limit of the `/tmp` emptyDir, which holds the source cache and upload spool files. |
+| `tmp.sizeLimit` | string | `5Gi` | Size limit of the `/tmp` emptyDir, which holds the source cache and upload spool files. Kubernetes evicts a pod that goes over, so change it together with `config.images.maxConcurrentUploads` and `config.images.maxUploadSize`: see [Temporary disk space](../docs/deploying.md#temporary-disk-space). |
 | `tmp.medium` | string | `""` | `Memory` makes `/tmp` a tmpfs, which counts against the memory limit. |
 | `projectedServiceAccountTokens` | list | `[]` | Service account tokens to project, each with a `name`, an `audience`, a `mountPath`, and an optional `expirationSeconds`. |
 | `openTelemetry.enabled` | bool | `false` | Export telemetry over OTLP. |

@@ -404,8 +404,19 @@ func TestImageActorKeepsAnIndefiniteHistoryWithoutAnAlarm(t *testing.T) {
 }
 
 func TestFailureMessage(t *testing.T) {
-	assert.Equal(t, "image_not_found: there is no original", failureMessage("step snapshot failed: image_not_found: there is no original"))
-	assert.Equal(t, "something else", failureMessage("something else"))
+	tests := map[string]string{
+		"step snapshot failed: image_not_found: there is no original":                    ErrorImageNotFound,
+		"failed to encode the variant: source image cannot be read: /tmp/provino/x.orig": ErrorUnreadableImage,
+		"failed to store the variant: Put \"https://bucket.internal/x\": timeout":        ErrorJobFailed,
+		"": ErrorJobFailed,
+	}
+	for cause, code := range tests {
+		message := failureMessage(cause)
+		assert.True(t, strings.HasPrefix(message, code+": "), message)
+		// Nothing of the cause is passed on
+		assert.NotContains(t, message, "/tmp")
+		assert.NotContains(t, message, "bucket")
+	}
 }
 
 func TestValidateJobID(t *testing.T) {
@@ -817,12 +828,12 @@ func TestJobFailureRestoresTheImage(t *testing.T) {
 
 	event := receiver.next(t)
 	assert.Equal(t, webhook.EventImageFailed, event.Type)
-	assert.NotEmpty(t, event.Data.Error)
+	assert.Equal(t, "unreadable_image: the image's original can't be decoded", event.Data.Error)
 	require.NotNil(t, event.Data.Manifest)
 	assert.Equal(t, manifest.StatusStored, event.Data.Manifest.Status)
 
 	status := host.waitForJob(t, imageID, jobID, StatusFailed)
-	assert.NotEmpty(t, status.Error)
+	assert.Equal(t, event.Data.Error, status.Error)
 
 	// Nothing the job stored is left, and the manifest is exactly what it was
 	assert.Empty(t, storedVariantKeys(t, imageID))
