@@ -38,8 +38,18 @@ const (
 	imagePartName    = "image"
 )
 
-// How much longer than the slowest upload the server accepts an image ID claim lasts when the upload never releases it
+// How much longer than uploadTimeout an image ID claim lasts when the upload never releases it
+// An upload that runs out of time still has to remove what it stored, and it has to be done before another upload can claim the ID
 const claimTTLMargin = time.Minute
+
+// uploadTimeout returns how long an upload can take, from right before it claims its image ID until its job has started
+//
+// The server's timeouts end the connection but not the handler, so an upload waiting on a slow store could otherwise outlive its claim, and then remove the image of the next upload of the same ID
+// It's as long as the longer of the two, so it never stops an upload that could still get a response
+func uploadTimeout() time.Duration {
+	cfg := config.Get().Server
+	return max(cfg.ReadTimeout, cfg.WriteTimeout)
+}
 
 // upload describes an upload that is allowed, before its image is read
 type upload struct {
@@ -65,10 +75,9 @@ func (s *Server) claimImageID(ctx context.Context, in *upload) error {
 		return nil
 	}
 
-	// The claim outlives the slowest upload the server lets a client send, and the release after the job has started is what normally ends it
+	// The claim outlives the upload, whose context ends after uploadTimeout, and the release after the job has started is what normally ends it
 	token := uuid.NewV4().String()
-	ttl := config.Get().Server.ReadTimeout + claimTTLMargin
-	claimed, err := s.jobs.ClaimUpload(ctx, in.namespace, in.imageID.String(), token, ttl)
+	claimed, err := s.jobs.ClaimUpload(ctx, in.namespace, in.imageID.String(), token, uploadTimeout()+claimTTLMargin)
 	if err != nil {
 		return fmt.Errorf("failed to claim the image ID: %w", err)
 	}
@@ -276,6 +285,10 @@ func (s *Server) measureUpload(ctx context.Context, tmp *os.File) (actors.JobSou
 
 	// The reason comes from the image library and can name files on this host, so it's logged rather than returned
 	size, err := s.measurer.SourceSize(ctx, tmp.Name())
+	if ctx.Err() != nil {
+		// Running out of time says nothing about the image, so it isn't reported as unreadable
+		return actors.JobSource{}, fmt.Errorf("the upload ended before its image was measured: %w", ctx.Err())
+	}
 	if err != nil {
 		slog.InfoContext(ctx, "Refused an upload that can't be decoded", slog.Any("error", err))
 		return actors.JobSource{}, errUnreadableImage
@@ -295,7 +308,7 @@ func (s *Server) measureUpload(ctx context.Context, tmp *os.File) (actors.JobSou
 	return actors.JobSource{Width: size.Width, Height: size.Height}, nil
 }
 
-// Start the job of an upload, removing everything the upload wrote when it can't be started
+// Start the job of an upload, removing everything the upload wrote when it can't be started, unless another job is using it
 func (s *Server) startUpload(ctx context.Context, in upload, source actors.JobSource) (client.JobAccepted, error) {
 	jobID, err := s.jobs.Start(ctx, actors.JobRequest{
 		Namespace:   in.namespace,
@@ -306,11 +319,11 @@ func (s *Server) startUpload(ctx context.Context, in upload, source actors.JobSo
 		SubjectHash: in.subjectHash,
 		RequestedAt: time.Now().UTC(),
 	})
-	if err != nil {
+	if errors.Is(err, actors.ErrImageBusy) {
+		// Another job can only be running if the upload lost its claim, and that job needs the files, so they stay
+		return client.JobAccepted{}, errImageBusy
+	} else if err != nil {
 		s.removeUpload(ctx, in, source.Format)
-		if errors.Is(err, actors.ErrImageBusy) {
-			return client.JobAccepted{}, errImageBusy
-		}
 		return client.JobAccepted{}, fmt.Errorf("failed to start the job: %w", err)
 	}
 

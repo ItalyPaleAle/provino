@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -240,6 +241,42 @@ func TestOAuth2WithAClientAssertion(t *testing.T) {
 	assert.Equal(t, "provino", ts.lastForm.Get("client_id"))
 	assert.Empty(t, ts.lastForm.Get("client_secret"))
 	assert.Empty(t, ts.lastAuth)
+}
+
+// A 307 or 308 redirect repeats the request with its body, which has the client's credentials
+func TestOAuth2TokenRequestsDontFollowRedirects(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	err := os.WriteFile(tokenPath, []byte("federated-assertion"), 0o600)
+	require.NoError(t, err)
+
+	credentials := map[string]config.ConfigOutboundOAuth2{
+		"client secret":    {ClientSecret: "s3cret"},
+		"client assertion": {ClientAssertion: "KubernetesServiceAccountToken=" + tokenPath},
+	}
+	for name, oauth2 := range credentials {
+		for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			t.Run(name+" "+strconv.Itoa(status), func(t *testing.T) {
+				// The target answers with a valid token, so following the redirect would succeed
+				target := newTokenServer(t)
+				redirect := httptest.NewServer(http.RedirectHandler(target.URL, status))
+				t.Cleanup(redirect.Close)
+
+				oauth2.TokenURL = redirect.URL
+				oauth2.ClientID = "provino"
+				a, err := New(config.ConfigOutboundAuth{Type: config.OutboundAuthOAuth2, OAuth2: oauth2}, nil, 5*time.Second)
+				require.NoError(t, err)
+
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://app.example.com/hooks", nil)
+				err = a.Apply(t.Context(), req, testMessage())
+				require.Error(t, err)
+				assert.Empty(t, req.Header.Get("Authorization"))
+
+				target.mu.Lock()
+				defer target.mu.Unlock()
+				assert.Zero(t, target.requests, "the credentials were sent to the redirect's target")
+			})
+		}
+	}
 }
 
 func TestOAuth2TokenFailureFailsTheRequest(t *testing.T) {

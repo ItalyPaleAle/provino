@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +79,10 @@ func (s *Server) RouteUpload(w http.ResponseWriter, r *http.Request) {
 		s.respondWithError(w, r, err)
 		return
 	}
+
+	// The upload has to end before its claim expires, so the time limit starts before the claim
+	ctx, cancel := context.WithTimeout(ctx, uploadTimeout())
+	defer cancel()
 
 	// An ID the caller chose may already be in use, which is checked before a byte of the image is read
 	err = s.claimImageID(ctx, &in)

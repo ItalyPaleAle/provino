@@ -128,7 +128,7 @@ type ConfigServer struct {
 	PublicURL string `yaml:"publicUrl"`
 
 	// Origins browsers may call `/v1/public/*` from, for example `https://app.example.com`
-	// Only the public routes answer cross-origin requests; the client API never does
+	// Only the public routes answer cross-origin requests, the client API never does
 	CORSAllowedOrigins []string `yaml:"corsAllowedOrigins"`
 
 	// IP addresses or CIDRs of the reverse proxies in front of this service, such as a load balancer or an ingress controller
@@ -168,7 +168,7 @@ type ConfigServerTLS struct {
 
 // ConfigAuth configures how callers authenticate to this service
 //
-// JWTs and API keys can both be enabled; `none` replaces them both and is meant for development only
+// JWTs and API keys can both be enabled (`none` replaces them both and is meant for development only)
 type ConfigAuth struct {
 	// JWT configures verification of bearer tokens issued by an OpenID Connect provider
 	JWT ConfigAuthJWT `yaml:"jwt"`
@@ -355,6 +355,7 @@ type ConfigOutboundHMAC struct {
 // ConfigOutboundOAuth2 configures an OAuth2 client-credentials grant
 type ConfigOutboundOAuth2 struct {
 	// Token endpoint of the identity provider
+	// Redirects aren't followed
 	TokenURL string `yaml:"tokenUrl"`
 	// Client ID of this service at the provider
 	ClientID string `yaml:"clientId"`
@@ -632,7 +633,7 @@ type ConfigLogs struct {
 	OmitHealthChecks bool `yaml:"omitHealthChecks"`
 
 	// If true, emits logs formatted as JSON, otherwise uses a text-based structured log format.
-	// Defaults to false if a TTY is attached (e.g. when running the binary directly in the terminal or in development); true otherwise.
+	// Defaults to false if a TTY is attached (e.g. when running the binary directly in the terminal or in development), true otherwise.
 	JSON bool `yaml:"json"`
 }
 
@@ -679,7 +680,7 @@ func (c *Config) GetExternalCAPEM() []byte {
 
 // Validate the configuration and performs some sanitization
 func (c *Config) Validate(logger *slog.Logger) error {
-	err := c.validateServer()
+	err := c.validateServer(logger)
 	if err != nil {
 		return err
 	}
@@ -735,7 +736,7 @@ func (c *Config) Validate(logger *slog.Logger) error {
 }
 
 // Validate the "server" section
-func (c *Config) validateServer() error {
+func (c *Config) validateServer(logger *slog.Logger) error {
 	if c.Server.Port < 0 {
 		return errors.New("configuration option 'server.port' must not be negative")
 	}
@@ -771,6 +772,11 @@ func (c *Config) validateServer() error {
 	}
 	if c.Server.WriteTimeout <= 0 {
 		return errors.New("configuration option 'server.writeTimeout' must be greater than zero")
+	}
+
+	// The write timeout includes the time the body takes to arrive, so it has to leave some time after that to store the image and respond
+	if c.Server.WriteTimeout <= c.Server.ReadTimeout {
+		logger.Warn("Configuration option 'server.writeTimeout' isn't longer than 'server.readTimeout', so a slow upload can be stored without its caller getting a response")
 	}
 
 	_, err := c.TLSEnabled()
@@ -1282,7 +1288,7 @@ func (c *Config) resolveRuntimePSK(logger *slog.Logger) error {
 	}
 	c.internal.runtimePSK = buf
 
-	logger.Debug("No 'actors.runtimePSK' set; a random key will be generated for this process lifetime")
+	logger.Debug("No 'actors.runtimePSK' set - a random key will be generated for this process lifetime")
 
 	return nil
 }

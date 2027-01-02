@@ -89,6 +89,31 @@ func tlsFolder(t *testing.T, files ...string) string {
 }
 
 // The cache is a local folder rather than a DSN, and an operator that names one keeps it
+// A slow upload can use up the whole read timeout, so a write timeout that isn't longer leaves it no time to get a response
+func TestValidateWarnsAboutAShortWriteTimeout(t *testing.T) {
+	tests := map[string]struct {
+		write time.Duration
+		warns bool
+	}{
+		"shorter": {write: 4 * time.Minute, warns: true},
+		"equal":   {write: 5 * time.Minute, warns: true},
+		"longer":  {write: 6 * time.Minute},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+			cfg := validConfigForTest()
+			cfg.Server.ReadTimeout = 5 * time.Minute
+			cfg.Server.WriteTimeout = tt.write
+			err := cfg.Validate(logger)
+			require.NoError(t, err)
+			assert.Equal(t, tt.warns, strings.Contains(logs.String(), "server.writeTimeout"), logs.String())
+		})
+	}
+}
+
 func TestValidateTLS(t *testing.T) {
 	t.Run("no TLS at all", func(t *testing.T) {
 		cfg := validConfigForTest()

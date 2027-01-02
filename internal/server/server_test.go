@@ -61,6 +61,8 @@ type fakeJobs struct {
 	claims map[string]string
 	// Every claim that was requested, granted or not
 	claimed int
+	// How long the last claim was requested for
+	claimTTL time.Duration
 	// Every status lookup that reached the jobs
 	statusCalls int
 }
@@ -70,6 +72,7 @@ func (f *fakeJobs) ClaimUpload(_ context.Context, namespace string, imageID stri
 	defer f.mu.Unlock()
 
 	f.claimed++
+	f.claimTTL = ttl
 	if ttl <= 0 {
 		return false, errors.New("the claim needs a positive TTL")
 	}
@@ -697,10 +700,6 @@ func TestIngest(t *testing.T) {
 			prepare: func(ts *testServer) { ts.jobs.startErr = errors.New("actor host unavailable") },
 			status:  http.StatusInternalServerError, code: "internal",
 		},
-		"an image with another job running": {
-			prepare: func(ts *testServer) { ts.jobs.startErr = actors.ErrImageBusy },
-			status:  http.StatusConflict, code: "image_busy",
-		},
 	}
 	for name, tt := range failures {
 		t.Run("rejects "+name, func(t *testing.T) {
@@ -742,6 +741,25 @@ func TestIngest(t *testing.T) {
 		})
 	}
 
+	// The running job reads the original, so an upload that is refused because of it can't remove the files
+	t.Run("keeps the files another job is using", func(t *testing.T) {
+		ts := newTestServer(t, testServerOptions{})
+		ts.jobs.startErr = actors.ErrImageBusy
+		imageID := uuid.NewV4()
+		ts.authz.decision.ImageID = imageID
+
+		body, contentType := uploadBody(t, nil, pngImage(t, 20, 20))
+		rec := ts.do(t, newRequest(t, http.MethodPost, "/v1/public/ingest", browserKey, body, contentType))
+		assert.Equal(t, http.StatusConflict, rec.Code)
+		assert.Equal(t, "image_busy", errorCode(t, rec))
+
+		exists, err := ts.store.OriginalExists(t.Context(), "default", imageID, "png")
+		require.NoError(t, err)
+		assert.True(t, exists)
+		_, err = ts.store.ReadManifest(t.Context(), "default", imageID)
+		require.NoError(t, err)
+	})
+
 	t.Run("rejects an image with more pixels than allowed, after storing it", func(t *testing.T) {
 		ts := newTestServer(t, testServerOptions{configure: func(c *config.Config) { c.Images.MaxSourcePixels = 100 * 100 }})
 		imageID := uuid.NewV4()
@@ -777,6 +795,67 @@ func TestIngest(t *testing.T) {
 		rec := ts.do(t, newRequest(t, http.MethodPost, "/v1/public/ingest", browserKey, body, contentType))
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
+}
+
+// stuckMeasurer never answers, which stands in for anything slow after the body has arrived, such as the object store
+type stuckMeasurer struct{}
+
+func (stuckMeasurer) SourceSize(ctx context.Context, _ string) (imaging.Resolution, error) {
+	select {
+	case <-ctx.Done():
+		//nolint:wrapcheck
+		return imaging.Resolution{}, ctx.Err()
+	case <-time.After(10 * time.Second):
+		return imaging.Resolution{}, errors.New("the upload wasn't stopped")
+	}
+}
+
+// The claim on an image ID expires on its own, so an upload has to stop and remove what it stored before that, or it could remove the next upload's image
+func TestUploadsEndBeforeTheirClaim(t *testing.T) {
+	timeouts := map[string]struct{ read, write time.Duration }{
+		"write timeout is longer": {read: 50 * time.Millisecond, write: 200 * time.Millisecond},
+		"read timeout is longer":  {read: 200 * time.Millisecond, write: 50 * time.Millisecond},
+	}
+	for name, tt := range timeouts {
+		for _, path := range []string{"/v1/public/ingest", "/v1/client/upload"} {
+			t.Run(name+" "+path, func(t *testing.T) {
+				ts := newTestServer(t, testServerOptions{configure: func(c *config.Config) {
+					c.Server.ReadTimeout = tt.read
+					c.Server.WriteTimeout = tt.write
+				}})
+				ts.measurer = stuckMeasurer{}
+
+				// Both routes name the same image, each in its own way
+				imageID := uuid.NewV4()
+				ts.authz.decision.ImageID = imageID
+				var metadata any
+				key := browserKey
+				if path == "/v1/client/upload" {
+					metadata = client.UploadMetadata{Namespace: "default", ImageID: imageID.String()}
+					key = serverKey
+				}
+
+				start := time.Now()
+				body, contentType := uploadBody(t, metadata, pngImage(t, 10, 10))
+				rec := ts.do(t, newRequest(t, http.MethodPost, path, key, body, contentType))
+				elapsed := time.Since(start)
+
+				// It gets the longer of the two timeouts, and the claim lasts long enough to clean up after that
+				assert.GreaterOrEqual(t, elapsed, 200*time.Millisecond)
+				assert.Less(t, elapsed, 5*time.Second)
+				assert.Equal(t, 200*time.Millisecond+claimTTLMargin, ts.jobs.claimTTL)
+
+				// A timeout isn't the image's fault, and the upload leaves nothing behind
+				assert.Equal(t, http.StatusInternalServerError, rec.Code)
+				assert.Equal(t, "internal", errorCode(t, rec))
+				assert.Empty(t, ts.jobs.started)
+				assert.False(t, ts.jobs.holdsClaim(imageID))
+				exists, err := ts.store.ImageExists(t.Context(), "default", imageID)
+				require.NoError(t, err)
+				assert.False(t, exists)
+			})
+		}
+	}
 }
 
 // Browsers call only the public routes, so only those answer cross-origin requests

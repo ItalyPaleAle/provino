@@ -23,7 +23,7 @@ server:
   ## server.corsAllowedOrigins (list of strings)
   ## Description:
   ##   Origins browsers may call `/v1/public/*` from, for example `https://app.example.com`
-  ##   Only the public routes answer cross-origin requests; the client API never does
+  ##   Only the public routes answer cross-origin requests, the client API never does
   #corsAllowedOrigins: []
 
   ## server.trustedProxies (list of strings)
@@ -201,6 +201,7 @@ authorizer:
         ## authorizer.http.auth.oauth2.tokenUrl (string)
         ## Description:
         ##   Token endpoint of the identity provider
+        ##   Redirects aren't followed
         #tokenUrl: ""
 
         ## authorizer.http.auth.oauth2.clientId (string)
@@ -609,6 +610,6 @@ logs:
   ## logs.json (boolean)
   ## Description:
   ##   If true, emits logs formatted as JSON, otherwise uses a text-based structured log format.
-  ##   Defaults to false if a TTY is attached (e.g. when running the binary directly in the terminal or in development); true otherwise.
+  ##   Defaults to false if a TTY is attached (e.g. when running the binary directly in the terminal or in development), true otherwise.
   #json: false
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -109,6 +110,10 @@ func (s *Server) RouteIngest(w http.ResponseWriter, r *http.Request) {
 	if !in.idChosen {
 		in.imageID = uuid.NewV4()
 	}
+
+	// The upload has to end before its claim expires, so the time limit starts before the claim
+	ctx, cancel := context.WithTimeout(ctx, uploadTimeout())
+	defer cancel()
 
 	// An ID the authorizer chose may already be in use, which is checked before a byte of the image is read
 	err = s.claimImageID(ctx, &in)

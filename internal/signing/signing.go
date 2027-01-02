@@ -169,7 +169,13 @@ func newTokenSource(cfg config.ConfigOutboundOAuth2, timeout time.Duration) (oau
 	}
 
 	// Token requests travel over a client of their own, bound to a background context because the source outlives the request that first triggers it
-	tokenCtx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: timeout})
+	tokenCtx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{
+		Timeout: timeout,
+		// A redirect is answered as the response it is, which is a failure, so the client's credentials are never sent anywhere the configuration didn't name
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	})
 
 	// A client secret is a fixed credential, so the standard grant handles it, including working out how the provider wants it sent
 	if cfg.ClientSecret != "" {
