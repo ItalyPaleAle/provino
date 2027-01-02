@@ -35,7 +35,9 @@ The history keeps the subject hash of up to 50 finished jobs for as long as thei
 
 ## Workflow definition
 
-The workflow is named `provino-job` and has an explicit definition version. Any change to the graph or its policies that changes the definition fingerprint must also increment `jobWorkflowVersion`.
+The workflow is named `provino-job`. Its version is computed by `workflowVersion` from `jobWorkflowVersion`, `actors.workflowTimeout` and `actors.completedWorkflowRetention`, because those options are part of the definition and Francis refuses a definition that changed without a new version. Any other change to the graph or its policies must increment `jobWorkflowVersion`.
+
+A host only runs jobs of its own version. When the version changes, jobs that are still running wait for a host with the old one. If there's none left, they fail when their deadline passes, without compensations or an `image.failed` event, and `heal` then frees their image.
 
 A job's instance ID is `<namespace>:<imageId>:<jobId>`, so a status lookup built from a URL can only find jobs of that image.
 
@@ -76,6 +78,8 @@ The job service maps Francis' journal to the job status: running, suspended and 
 The instance input is the full `JobRequest`. `snapshot` returns a `jobSnapshot`, which later steps and compensations read through `WithInputFrom`. `prepare` returns an ordered array of `variantTask` values that sizes the fan-out. Francis journals successful task outputs in the same order, so `manifest` pairs each result with its spec without keeping state of its own.
 
 Manifest timestamps come only from durable values: `StartedAt` from the snapshot and `CompletedAt` from the latest result, so a retried `manifest` step writes the same bytes.
+
+Francis fails a job when a step returns more than `maxStepOutput` (256 KB), which is enough for about 400 variants.
 
 ## Never enlarging
 

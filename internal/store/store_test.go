@@ -295,3 +295,27 @@ func TestManifest(t *testing.T) {
 	_, err = s.ReadManifest(t.Context(), testNamespace, testImageID)
 	require.ErrorIs(t, err, ErrNotFound)
 }
+
+// Another application can write to the variants store, so what's at a manifest's key can be any size
+func TestReadManifestLimitsItsSize(t *testing.T) {
+	s, _ := newTestStore(t)
+
+	reads := map[string]func() ([]byte, error){
+		"cached":     func() ([]byte, error) { return s.ReadManifest(t.Context(), testNamespace, testImageID) },
+		"consistent": func() ([]byte, error) { return s.ReadManifestConsistent(t.Context(), testNamespace, testImageID) },
+	}
+	for name, read := range reads {
+		t.Run(name, func(t *testing.T) {
+			err := s.WriteManifestRaw(t.Context(), testNamespace, testImageID, make([]byte, maxManifestSize))
+			require.NoError(t, err)
+			data, err := read()
+			require.NoError(t, err)
+			assert.Len(t, data, maxManifestSize)
+
+			err = s.WriteManifestRaw(t.Context(), testNamespace, testImageID, make([]byte, maxManifestSize+1))
+			require.NoError(t, err)
+			_, err = read()
+			require.ErrorIs(t, err, ErrTooLarge)
+		})
+	}
+}

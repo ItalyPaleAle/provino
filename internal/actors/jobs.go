@@ -33,7 +33,9 @@ type Jobs interface {
 // jobService starts and inspects job workflows
 type jobService struct {
 	workflow *francisworkflow.WorkflowService
-	runtime  *Runtime
+	// Version of the workflow this host runs
+	version int
+	runtime *Runtime
 }
 
 // Durably start the workflow of a job
@@ -89,7 +91,36 @@ func (s *jobService) instanceStatus(ctx context.Context, namespace string, image
 		return francisworkflow.InstanceStatus{}, false, fmt.Errorf("failed to read the workflow of job '%s': %w", jobID, err)
 	}
 
-	return status, true, nil
+	return endStrandedJob(status, s.version, jobDeadline(s.runtime.WorkflowTimeout), time.Now()), true, nil
+}
+
+// Report a job as failed once its deadline has passed, when it's of another version and nothing else will end it
+//
+// A host only runs the jobs of its own version, so a job that was in progress when the last host of its version stopped can't be finished, and it would keep its image busy forever
+// Francis fails those jobs at their deadline, except the ones it hadn't started yet and the ones of the legacy version
+func endStrandedJob(status francisworkflow.InstanceStatus, version int, deadline time.Duration, now time.Time) francisworkflow.InstanceStatus {
+	pending := status.Status == francisworkflow.StatusPending
+	legacy := status.Version == legacyJobWorkflowVersion &&
+		!isTerminal(status) &&
+		status.Status != francisworkflow.StatusSuspended
+	if status.Version == version || (!pending && !legacy) {
+		return status
+	}
+
+	// A job that never started has only the time it was created
+	// One that did may be unwinding on a host of its own version, so it gets some time to finish that
+	ended := status.CreatedAt.Add(deadline)
+	if !pending {
+		ended = status.StartedAt.Add(deadline + activeCheckMargin)
+	}
+	if now.Before(ended) {
+		return status
+	}
+
+	status.Status = francisworkflow.StatusFailed
+	status.Cause = "no host runs the job's version of the workflow anymore"
+	status.CompletedAt = ended
+	return status
 }
 
 // Report whether a workflow has ended, one way or another

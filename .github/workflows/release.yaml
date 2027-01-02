@@ -7,11 +7,9 @@ on:
     tags:
       - "v*"
 
+# Jobs that publish something ask for the permissions they need
 permissions:
   contents: read
-  packages: write
-  attestations: write
-  id-token: write
 
 jobs:
   # The tags, labels, and build information are computed once, so the image of every architecture carries the same build date
@@ -29,8 +27,7 @@ jobs:
       # Lowercase REPO_OWNER which is required for containers
       - name: Set lowercase REPO_OWNER
         run: |
-          REPO_OWNER=${{ github.repository_owner }}
-          echo "REPO_OWNER=${REPO_OWNER,,}" >>${GITHUB_ENV}
+          echo "REPO_OWNER=${GITHUB_REPOSITORY_OWNER,,}" >>${GITHUB_ENV}
 
       - name: Generate container tags and labels
         id: meta
@@ -48,11 +45,14 @@ jobs:
 
       - name: Set variables
         id: vars
+        # Passed as variables, because the shell would run any command in a value written into the script
+        env:
+          BUILD_VERSION: ${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.version'] }}
+          BUILD_DATE: ${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
+          REVISION: ${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.revision'] }}
         run: |
-          BUILD_ID=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.version'] }}
-          BUILD_VERSION=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.version'] }}
-          BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
-          COMMIT_HASH=$(echo "${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.revision'] }}" | head -c 7)
+          BUILD_ID="${BUILD_VERSION}"
+          COMMIT_HASH="${REVISION:0:7}"
 
           echo "BUILD_ID: '$BUILD_ID'"
           echo "BUILD_VERSION: '$BUILD_VERSION'"
@@ -76,6 +76,9 @@ jobs:
     needs: metadata
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
     strategy:
       matrix:
         include:
@@ -115,12 +118,13 @@ jobs:
 
       # Each digest is passed on as the name of an empty file, which is all the manifest job needs to find the image
       - name: Export the digest
+        env:
+          DIGEST: ${{ steps.docker-build-push.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          DIGEST="${{ steps.docker-build-push.outputs.digest }}"
           mkdir -p "${RUNNER_TEMP}/digests"
           touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
 
-          PLATFORM="${{ matrix.platform }}"
           echo "PLATFORM_PAIR=${PLATFORM//\//-}" >> $GITHUB_ENV
 
       - name: Upload the digest
@@ -177,6 +181,11 @@ jobs:
     needs: [metadata, container]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
     steps:
       - name: Download the digests
         uses: actions/download-artifact@v8.0.2
@@ -251,6 +260,12 @@ jobs:
     needs: manifest
     if: startsWith(github.ref, 'refs/tags/v')
 
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+
     env:
       HELM_VERSION: "v4.3.3"
 
@@ -261,8 +276,7 @@ jobs:
       # Lowercase REPO_OWNER which is required for containers
       - name: Set lowercase REPO_OWNER
         run: |
-          REPO_OWNER=${{ github.repository_owner }}
-          echo "REPO_OWNER=${REPO_OWNER,,}" >>${GITHUB_ENV}
+          echo "REPO_OWNER=${GITHUB_REPOSITORY_OWNER,,}" >>${GITHUB_ENV}
 
       - name: Install Helm
         run: |

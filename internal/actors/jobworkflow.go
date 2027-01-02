@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 	"uuid"
@@ -24,6 +26,10 @@ import (
 
 // How many times a failed job tries to deliver its failure event before giving up, so an unreachable endpoint can't hold the unwind
 const failureDeliveryAttempts = 5
+
+// Largest output a step can return, which has to fit the plan and the manifest of a job with many variants
+// The default in Francis is 16KB, which is a few dozen variants, and this is enough for about 400
+const maxStepOutput = 256 << 10 // 256KB
 
 // jobWorkflowHandlers contains the executable functions in the workflow definition
 // Francis invokes every function here on a workflow worker actor, never on the orchestrator
@@ -58,6 +64,18 @@ func jobDeadline(workflowTimeout time.Duration) time.Duration {
 	return workflowTimeout * multiplier
 }
 
+// Return the version of the workflow's definition, which is different for every configuration
+//
+// The timeout and the retention are part of the definition, and Francis refuses to start jobs when a version's definition isn't the one it first saw
+// With a fixed version, changing one of those options would therefore stop every new job from starting
+func workflowVersion(workflowTimeout time.Duration, retention time.Duration) int {
+	h := fnv.New32a()
+	_, _ = fmt.Fprintf(h, "%d|%d|%d", jobWorkflowVersion, workflowTimeout, retention)
+
+	// A version has to be positive, and setting the second-highest bit of the 31 left keeps it from ever being the legacy one
+	return int(h.Sum32()&math.MaxInt32 | 1<<30)
+}
+
 // NewJobWorkflow builds the Francis workflow every job runs
 func NewJobWorkflow(rt *Runtime, concurrency int) (*francisworkflow.Workflow, error) {
 	h := &jobWorkflowHandlers{runtime: rt}
@@ -67,7 +85,11 @@ func NewJobWorkflow(rt *Runtime, concurrency int) (*francisworkflow.Workflow, er
 
 	// Attempt deadlines begin after a worker starts so queued work cannot consume the handler budget, and the instance deadline is the backstop for the whole job
 	wf, err := francisworkflow.New(jobWorkflowName,
-		francisworkflow.WithVersion(jobWorkflowVersion),
+		francisworkflow.WithVersion(workflowVersion(rt.WorkflowTimeout, retention)),
+		// A host only runs the jobs of its own version, so the ones still running when the version changes can be left with no host to finish them
+		// They fail once their deadline passes, which frees their image, instead of waiting for such a host forever
+		francisworkflow.WithUnknownVersionPolicy(francisworkflow.FailUnknownVersion),
+		francisworkflow.WithMaxOutputSize(maxStepOutput),
 		francisworkflow.WithTimeout(jobDeadline(rt.WorkflowTimeout)),
 		francisworkflow.WithRetention(francisworkflow.RetentionPolicy{
 			Completed: retention,
@@ -149,6 +171,9 @@ func (w *jobWorkflowHandlers) snapshot(ctx context.Context, task francisworkflow
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		// An image without a manifest has nothing to put back
+	case errors.Is(err, store.ErrTooLarge):
+		// Another attempt would read the same object, and the job can't replace one it couldn't put back
+		return nil, errors.Join(actor.ErrJobPermanentFailure, fmt.Errorf("the object stored as the image's manifest isn't one: %w", err))
 	case err != nil:
 		return nil, fmt.Errorf("failed to read the existing manifest: %w", err)
 	default:

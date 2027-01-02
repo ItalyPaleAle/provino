@@ -26,6 +26,9 @@ import (
 const (
 	// Content type of the manifest, which is the only object the service writes that isn't an image
 	manifestContentType = "application/json"
+	// Largest manifest the service reads back, so a larger object at a manifest's key can't fill the memory
+	// The variants of a job have to fit in its input, which Francis limits to 64KB, so the manifests provino writes are well below this
+	maxManifestSize = 1 << 20 // 1MB
 	// Timeout for the deletes that clean up after a failed write, which run on a context of their own
 	cleanupTimeout = 10 * time.Second
 )
@@ -221,7 +224,7 @@ func (s *Store) SaveVariant(ctx context.Context, key string, data []byte, conten
 
 // ReadVariant reads back one generated variant of an image
 func (s *Store) ReadVariant(ctx context.Context, key string) ([]byte, error) {
-	return s.read(ctx, key, false)
+	return s.read(ctx, key, false, 0)
 }
 
 // VariantExists reports whether a variant is stored at a key
@@ -265,14 +268,14 @@ func (s *Store) WriteManifestRaw(ctx context.Context, namespace string, imageID 
 	return nil
 }
 
-// ReadManifest reads back the manifest of an image
+// ReadManifest reads back the manifest of an image, or returns ErrTooLarge when the object is too large to be one
 func (s *Store) ReadManifest(ctx context.Context, namespace string, imageID uuid.UUID) ([]byte, error) {
-	return s.read(ctx, s.ManifestKey(namespace, imageID), false)
+	return s.read(ctx, s.ManifestKey(namespace, imageID), false, maxManifestSize)
 }
 
 // ReadManifestConsistent bypasses cached reads, which a job needs when it builds on the state the previous one left behind
 func (s *Store) ReadManifestConsistent(ctx context.Context, namespace string, imageID uuid.UUID) ([]byte, error) {
-	return s.read(ctx, s.ManifestKey(namespace, imageID), true)
+	return s.read(ctx, s.ManifestKey(namespace, imageID), true, maxManifestSize)
 }
 
 // RemoveManifest deletes the manifest stored for an image
@@ -288,7 +291,8 @@ func (s *Store) RemoveManifest(ctx context.Context, namespace string, imageID uu
 	return nil
 }
 
-func (s *Store) read(ctx context.Context, key string, consistent bool) ([]byte, error) {
+// Read a whole object from the variants store, or return ErrTooLarge when it has more than maxSize bytes, where zero means no limit
+func (s *Store) read(ctx context.Context, key string, consistent bool, maxSize int64) ([]byte, error) {
 	var body io.ReadCloser
 	var err error
 	if consistent {
@@ -301,9 +305,18 @@ func (s *Store) read(ctx context.Context, key string, consistent bool) ([]byte, 
 	}
 	defer body.Close() //nolint:errcheck
 
-	data, err := io.ReadAll(body)
+	// Reading one byte past the limit is what tells an object that's exactly at the limit apart from one that's over it
+	reader := io.Reader(body)
+	if maxSize > 0 {
+		reader = io.LimitReader(body, maxSize+1)
+	}
+	data, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read '%s': %w", key, err)
+	}
+
+	if maxSize > 0 && int64(len(data)) > maxSize {
+		return nil, fmt.Errorf("failed to read '%s', which is larger than %d bytes: %w", key, maxSize, ErrTooLarge)
 	}
 
 	return data, nil

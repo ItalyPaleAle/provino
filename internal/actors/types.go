@@ -11,8 +11,11 @@ import (
 
 // Names in the Francis definitions
 const (
-	jobWorkflowName    = "provino-job"
-	jobWorkflowVersion = 1
+	jobWorkflowName = "provino-job"
+	// Increment this with any change to the workflow's definition: see workflowVersion
+	jobWorkflowVersion = 2
+	// Version of the jobs started before the version depended on the configuration
+	legacyJobWorkflowVersion = 1
 
 	imageActorType = "provino-image"
 

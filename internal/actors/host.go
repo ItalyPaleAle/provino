@@ -164,6 +164,7 @@ func NewHost(opts NewHostOpts) (*Host, error) {
 
 	jobs := &jobService{
 		workflow: jobWorkflow.Service(h.Service()),
+		version:  jobWorkflow.Version(),
 		runtime:  rt,
 	}
 

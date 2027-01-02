@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,7 @@ const testWebhookSecret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw" //nolint:gose
 type testCompensation struct {
 	instanceID string
 	step       string
+	index      int
 	input      any
 	item       any
 	result     any
@@ -57,7 +59,7 @@ type testCompensation struct {
 func (c testCompensation) InstanceID() string { return c.instanceID }
 func (c testCompensation) Workflow() string   { return jobWorkflowName }
 func (c testCompensation) Step() string       { return c.step }
-func (c testCompensation) Index() int         { return -1 }
+func (c testCompensation) Index() int         { return c.index }
 func (c testCompensation) Attempt() int       { return 1 }
 func (c testCompensation) Cause() string      { return "test failure" }
 
@@ -223,6 +225,19 @@ func TestCompensations(t *testing.T) {
 		_, err = imageStore.ReadManifest(t.Context(), testNamespace, imageID)
 		require.ErrorIs(t, err, store.ErrNotFound)
 	})
+}
+
+// An object too large to be a manifest stays too large, so the job fails at once instead of reading it again on every attempt
+func TestSnapshotRefusesAnOversizedManifest(t *testing.T) {
+	imageStore := newTestStore(t)
+	h := &jobWorkflowHandlers{runtime: &Runtime{Store: imageStore, Log: slog.New(slog.DiscardHandler)}}
+	imageID := uuid.NewV4()
+	err := imageStore.WriteManifestRaw(t.Context(), testNamespace, imageID, make([]byte, 2<<20)) // 2MB
+	require.NoError(t, err)
+
+	_, err = h.snapshot(t.Context(), testCompensation{input: JobRequest{Namespace: testNamespace, ImageID: imageID.String(), SourceFormat: "png"}})
+	require.ErrorIs(t, err, actor.ErrJobPermanentFailure)
+	require.ErrorIs(t, err, store.ErrTooLarge)
 }
 
 func TestReusableVariantsRequiresTheManifestEntryAndStoredObject(t *testing.T) {
@@ -1191,6 +1206,171 @@ func TestRegenerationReusesExistingResolutionsAndGeneratesOnlyMissingOnes(t *tes
 	// The original's details came from the manifest the upload wrote
 	assert.Equal(t, initial.SourceSize, regenerated.SourceSize)
 	assert.Equal(t, initial.StoredAt, regenerated.StoredAt)
+}
+
+// The timeout and the retention are part of the workflow's definition, which Francis doesn't let change within a version
+func TestWorkflowVersion(t *testing.T) {
+	version := workflowVersion(10*time.Minute, 24*time.Hour)
+	assert.NotEqual(t, version, workflowVersion(11*time.Minute, 24*time.Hour))
+	assert.NotEqual(t, version, workflowVersion(10*time.Minute, 25*time.Hour))
+
+	// Jobs that are running are tied to their version, so it can only change along with the definition
+	assert.Equal(t, 1756443089, version)
+}
+
+func TestEndStrandedJob(t *testing.T) {
+	now := time.Now()
+	const version = 123
+	deadline := 6 * time.Minute
+
+	tests := map[string]struct {
+		status  francisworkflow.InstanceStatus
+		endedAt time.Time
+	}{
+		"legacy, past its deadline": {
+			status:  francisworkflow.InstanceStatus{Version: legacyJobWorkflowVersion, Status: francisworkflow.StatusRunning, StartedAt: now.Add(-8 * time.Minute)},
+			endedAt: now.Add(-time.Minute),
+		},
+		"legacy, still unwinding": {
+			status: francisworkflow.InstanceStatus{Version: legacyJobWorkflowVersion, Status: francisworkflow.StatusCompensating, StartedAt: now.Add(-6*time.Minute - 30*time.Second)},
+		},
+		"legacy, suspended": {
+			status: francisworkflow.InstanceStatus{Version: legacyJobWorkflowVersion, Status: francisworkflow.StatusSuspended, StartedAt: now.Add(-time.Hour)},
+		},
+		"legacy, completed": {
+			status: francisworkflow.InstanceStatus{Version: legacyJobWorkflowVersion, Status: francisworkflow.StatusCompleted, StartedAt: now.Add(-time.Hour)},
+		},
+		"never started, past its deadline": {
+			status:  francisworkflow.InstanceStatus{Version: 456, Status: francisworkflow.StatusPending, CreatedAt: now.Add(-7 * time.Minute)},
+			endedAt: now.Add(-time.Minute),
+		},
+		"never started, before its deadline": {
+			status: francisworkflow.InstanceStatus{Version: 456, Status: francisworkflow.StatusPending, CreatedAt: now.Add(-5 * time.Minute)},
+		},
+		"never started, of this host's version": {
+			status: francisworkflow.InstanceStatus{Version: version, Status: francisworkflow.StatusPending, CreatedAt: now.Add(-time.Hour)},
+		},
+		// Francis ends this one
+		"running on another version": {
+			status: francisworkflow.InstanceStatus{Version: 456, Status: francisworkflow.StatusRunning, StartedAt: now.Add(-time.Hour)},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := endStrandedJob(tt.status, version, deadline, now)
+			if tt.endedAt.IsZero() {
+				assert.Equal(t, tt.status, got)
+				return
+			}
+			assert.Equal(t, francisworkflow.StatusFailed, got.Status)
+			assert.Equal(t, tt.endedAt, got.CompletedAt)
+		})
+	}
+}
+
+// The workflow's definition depends on these options, and Francis doesn't start jobs when a version's definition changed
+func TestJobsStartAfterTheConfigurationChanges(t *testing.T) {
+	dir := t.TempDir()
+	withOptions := func(timeout time.Duration, retention time.Duration) testHostOptions {
+		return testHostOptions{configure: func(c *config.Config) {
+			c.Actors.Database = "sqlite://" + filepath.Join(dir, "actors.db")
+			c.Storage.Originals = filepath.Join(dir, "originals")
+			c.Storage.Variants = filepath.Join(dir, "variants")
+			c.Actors.WorkflowTimeout = timeout
+			c.Actors.CompletedWorkflowRetention = retention
+		}}
+	}
+	start := func(t *testing.T, host *testHost, hold bool) (uuid.UUID, string) {
+		t.Helper()
+		imageID := uuid.NewV4()
+		source := host.upload(t, imageID, 400, 300)
+		if hold {
+			_ = holdJobs(t, imageID)
+		}
+		return imageID, host.startJob(t, JobRequest{ImageID: imageID.String(), Source: &source, Variants: []VariantSpec{webpSpec(100, 100)}})
+	}
+
+	// Two jobs are still in progress when the first host stops: one that is running, and one that most likely didn't start yet
+	// Their deadline is 6 seconds
+	stranded := make(map[uuid.UUID]string, 2)
+	t.Run("the first configuration", func(t *testing.T) {
+		host := startTestHost(t, withOptions(time.Second, time.Hour))
+		imageID, jobID := start(t, host, false)
+		host.waitForJob(t, imageID, jobID, StatusCompleted)
+
+		imageID, jobID = start(t, host, true)
+		stranded[imageID] = jobID
+		require.Eventually(t, func() bool {
+			status, _, _, err := host.Jobs().Status(t.Context(), testNamespace, imageID.String(), jobID)
+			return err == nil && !status.StartedAt.IsZero()
+		}, workflowWaitTimeout, 10*time.Millisecond)
+		imageID, jobID = start(t, host, true)
+		stranded[imageID] = jobID
+	})
+
+	t.Run("another timeout", func(t *testing.T) {
+		host := startTestHost(t, withOptions(2*time.Second, time.Hour))
+		imageID, jobID := start(t, host, false)
+		host.waitForJob(t, imageID, jobID, StatusCompleted)
+	})
+
+	t.Run("another retention", func(t *testing.T) {
+		host := startTestHost(t, withOptions(time.Second, 2*time.Hour))
+		imageID, jobID := start(t, host, false)
+		host.waitForJob(t, imageID, jobID, StatusCompleted)
+
+		// No host is left to finish the jobs of the first one, so they fail at their deadline, and their images can be used again
+		for imageID, jobID := range stranded {
+			host.waitForJob(t, imageID, jobID, StatusFailed)
+			claimed, err := host.Jobs().ClaimUpload(t.Context(), testNamespace, imageID.String(), "upload", time.Minute)
+			require.NoError(t, err)
+			assert.True(t, claimed)
+		}
+	})
+}
+
+// A job with this many variants returns more than Francis allows by default in every step that lists them
+func TestJobWithManyVariants(t *testing.T) {
+	receiver := newTestReceiver(t, nil)
+	host := startTestHost(t, testHostOptions{webhookURL: receiver.URL})
+	imageID := uuid.NewV4()
+	source := host.upload(t, imageID, 400, 300)
+	variants := make([]VariantSpec, 100)
+	for i := range variants {
+		variants[i] = webpSpec(20+i, 20+i)
+	}
+	notifyTest := &webhook.Notify{Endpoint: "test"}
+
+	first := host.startJob(t, JobRequest{ImageID: imageID.String(), Source: &source, Variants: variants, Notify: notifyTest})
+	host.waitForJob(t, imageID, first, StatusCompleted)
+	initial := host.manifest(t, imageID)
+	require.Len(t, initial.Variants, len(variants))
+	keys := storedVariantKeys(t, imageID)
+	require.Len(t, keys, len(variants))
+	event := receiver.next(t)
+	require.NotNil(t, event.Data.Manifest)
+	assert.Equal(t, initial.Variants, event.Data.Manifest.Variants)
+
+	// Sending the whole set again reuses every file
+	second := host.startJob(t, JobRequest{ImageID: imageID.String(), Variants: variants, Notify: notifyTest})
+	host.waitForJob(t, imageID, second, StatusCompleted)
+	again := host.manifest(t, imageID)
+	assert.Equal(t, second, again.JobID)
+	assert.Equal(t, initial.Variants, again.Variants)
+	assert.Equal(t, initial.SourceWidth, again.SourceWidth)
+	assert.ElementsMatch(t, keys, storedVariantKeys(t, imageID))
+	receiver.next(t)
+
+	// A job that fails after it stored some files removes only those, and puts the manifest back
+	failing := append(slices.Clone(variants), webpSpec(200, 200), webpSpec(210, 210), withQuality(webpSpec(220, 220), 101))
+	third := host.startJob(t, JobRequest{ImageID: imageID.String(), Variants: failing, Notify: notifyTest})
+	host.waitForJob(t, imageID, third, StatusFailed)
+	assert.Equal(t, again, host.manifest(t, imageID))
+	assert.ElementsMatch(t, keys, storedVariantKeys(t, imageID))
+	event = receiver.next(t)
+	assert.Equal(t, webhook.EventImageFailed, event.Type)
+	require.NotNil(t, event.Data.Manifest)
+	assert.Equal(t, again.Variants, event.Data.Manifest.Variants)
 }
 
 // Changing the quality of a variant encodes it again into a file of its own, and the file encoded at the old quality stays for whoever still references it
