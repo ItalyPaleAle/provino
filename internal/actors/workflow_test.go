@@ -528,7 +528,7 @@ func newTestHost(t *testing.T, opts testHostOptions) *testHost {
 
 	host, err := NewHost(NewHostOpts{
 		Store:    imageStore,
-		Encoder:  imaging.NewEncoder(),
+		Encoder:  imaging.NewEncoder(cfg.Images.MaxSourcePixels),
 		Logger:   logger,
 		Notifier: notifier,
 		// The deadline is an alarm, so tests poll for due alarms far more often than production
@@ -828,7 +828,7 @@ func TestJobFailureRestoresTheImage(t *testing.T) {
 
 	event := receiver.next(t)
 	assert.Equal(t, webhook.EventImageFailed, event.Type)
-	assert.Equal(t, "unreadable_image: the image's original can't be decoded", event.Data.Error)
+	assert.Equal(t, "unreadable_image: the image's original can't be decoded, or it's larger than provino allows", event.Data.Error)
 	require.NotNil(t, event.Data.Manifest)
 	assert.Equal(t, manifest.StatusStored, event.Data.Manifest.Status)
 
@@ -840,6 +840,64 @@ func TestJobFailureRestoresTheImage(t *testing.T) {
 	after, err := host.store.ReadManifestConsistent(t.Context(), testNamespace, imageID)
 	require.NoError(t, err)
 	assert.JSONEq(t, string(before), string(after))
+}
+
+// The pixel limit also applies to originals that didn't go through an upload, or that were uploaded before it was lowered
+func TestJobRefusesAnOriginalOverThePixelLimit(t *testing.T) {
+	host := startTestHost(t, testHostOptions{configure: func(c *config.Config) { c.Images.MaxSourcePixels = 400 * 300 }})
+	variants := []VariantSpec{webpSpec(100, 100)}
+
+	assertRefused := func(t *testing.T, imageID uuid.UUID, jobID string) {
+		t.Helper()
+		status := host.waitForJob(t, imageID, jobID, StatusFailed)
+		assert.True(t, strings.HasPrefix(status.Error, ErrorUnreadableImage+": "), status.Error)
+		assert.Empty(t, storedVariantKeys(t, imageID))
+	}
+
+	t.Run("size read from the manifest", func(t *testing.T) {
+		imageID := uuid.NewV4()
+		host.upload(t, imageID, 800, 600)
+		assertRefused(t, imageID, host.startJob(t, JobRequest{ImageID: imageID.String(), Variants: variants}))
+	})
+
+	t.Run("size read from the original", func(t *testing.T) {
+		imageID := uuid.NewV4()
+		host.upload(t, imageID, 800, 600)
+		err := host.store.RemoveManifest(t.Context(), testNamespace, imageID)
+		require.NoError(t, err)
+		assertRefused(t, imageID, host.startJob(t, JobRequest{ImageID: imageID.String(), SourceFormat: "png", Variants: variants}))
+	})
+
+	// The manifest's size is only a claim, so the one of the file itself is what protects the encoder
+	t.Run("manifest with a smaller size than the original", func(t *testing.T) {
+		imageID := uuid.NewV4()
+		host.upload(t, imageID, 800, 600)
+		m := host.manifest(t, imageID)
+		m.SourceWidth, m.SourceHeight = 200, 150
+		err := host.store.WriteManifest(t.Context(), testNamespace, imageID, m)
+		require.NoError(t, err)
+		assertRefused(t, imageID, host.startJob(t, JobRequest{ImageID: imageID.String(), Variants: variants}))
+	})
+
+	// Nothing is decoded for a stored variant, so sending an image's whole set again still works after the limit is lowered
+	t.Run("only stored variants", func(t *testing.T) {
+		imageID := uuid.NewV4()
+		host.upload(t, imageID, 800, 600)
+		key := host.store.AssetKey(testNamespace, imageID, 100, 75, "0a1b2c3d", imaging.FormatWebP)
+		err := host.store.SaveVariant(t.Context(), key, []byte("stored"), "image/webp")
+		require.NoError(t, err)
+		m := host.manifest(t, imageID)
+		m.Variants = []manifest.Variant{{
+			Key: key, Format: imaging.FormatWebP, Quality: variants[0].Quality, Effort: variants[0].Effort,
+			Resolution: variants[0].Resolution, Fit: variants[0].Fit, Width: 100, Height: 75, Size: 6,
+		}}
+		err = host.store.WriteManifest(t.Context(), testNamespace, imageID, m)
+		require.NoError(t, err)
+
+		jobID := host.startJob(t, JobRequest{ImageID: imageID.String(), Variants: variants})
+		host.waitForJob(t, imageID, jobID, StatusCompleted)
+		assert.Equal(t, key, host.manifest(t, imageID).Variants[0].Key)
+	})
 }
 
 // The failure event is dated when the job failed rather than when it was requested, and keeps that date when its delivery is retried

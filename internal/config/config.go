@@ -198,7 +198,8 @@ type ConfigAuthJWT struct {
 	Audience string `yaml:"audience"`
 
 	// URL of the issuer's JWKS, for providers that don't publish OpenID Connect discovery
-	// A key set found through discovery must be on the issuer's origin, but one named here is trusted as the operator configured it
+	// A key set found through discovery must be on the issuer's origin, but one named here can be anywhere
+	// Redirects aren't followed
 	JWKSURL string `yaml:"jwksUrl"`
 
 	// Claim that holds the caller's subject
@@ -406,7 +407,7 @@ type ConfigImages struct {
 	// +default 33554432 (32 MB)
 	MaxUploadSize int64 `yaml:"maxUploadSize"`
 
-	// Maximum number of pixels in an uploaded image, after its EXIF orientation is applied
+	// Maximum number of pixels in an image processed, after its EXIF orientation is applied
 	// It bounds the memory decoding an image can take, whatever its size in bytes: at the default, one encode takes up to about 1 GB
 	// +default 50_000_000
 	MaxSourcePixels int64 `yaml:"maxSourcePixels"`

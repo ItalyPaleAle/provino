@@ -77,7 +77,7 @@ type JobStatus struct {
 	// Number of variants the job generates, and how many are done
 	Total     int `json:"total"`
 	Completed int `json:"completed"`
-	// Why the job failed, starting with a code: `image_not_found` when the image's original doesn't exist, `unreadable_image` when it can't be decoded, and `job_failed` for any other reason, which is in provino's log
+	// Why the job failed, starting with a code: `image_not_found` when the image's original doesn't exist, `unreadable_image` when it can't be decoded or is larger than provino allows, and `job_failed` for any other reason, which is in provino's log
 	Error       string    `json:"error,omitempty"`
 	RequestedAt time.Time `json:"requestedAt,omitzero"`
 	StartedAt   time.Time `json:"startedAt,omitzero"`

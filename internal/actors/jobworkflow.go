@@ -249,6 +249,16 @@ func (w *jobWorkflowHandlers) prepare(ctx context.Context, task francisworkflow.
 		}
 	}
 
+	// A source over the pixel limit fails the job here, before any variant starts
+	// A job that only reuses stored files decodes nothing, so it still completes after the limit is lowered
+	// The size can come from the manifest, so the encoder checks the file's own size again before it decodes it
+	if needsSource {
+		err = w.runtime.Encoder.CheckSourceSize(source)
+		if err != nil {
+			return nil, errors.Join(actor.ErrJobPermanentFailure, err)
+		}
+	}
+
 	// The file IDs are part of this step's durable output, so every attempt of a variant writes the same key
 	assignFileIDs(tasks, previous, imagekeys.NewFileID)
 
@@ -740,7 +750,7 @@ func failureMessage(cause string) string {
 	case strings.Contains(cause, ErrorImageNotFound):
 		return ErrorImageNotFound + ": the image has no original, or it has no manifest and the request didn't name its sourceFormat"
 	case strings.Contains(cause, imaging.ErrSourceUnreadable.Error()):
-		return ErrorUnreadableImage + ": the image's original can't be decoded"
+		return ErrorUnreadableImage + ": the image's original can't be decoded, or it's larger than provino allows"
 	default:
 		return ErrorJobFailed + ": provino couldn't finish the job"
 	}

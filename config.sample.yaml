@@ -91,7 +91,8 @@ auth:
     ## auth.jwt.jwksUrl (string)
     ## Description:
     ##   URL of the issuer's JWKS, for providers that don't publish OpenID Connect discovery
-    ##   A key set found through discovery must be on the issuer's origin, but one named here is trusted as the operator configured it
+    ##   A key set found through discovery must be on the issuer's origin, but one named here can be anywhere
+    ##   Redirects aren't followed
     #jwksUrl: ""
 
     ## auth.jwt.subjectClaim (string)
@@ -324,7 +325,7 @@ images:
 
   ## images.maxSourcePixels (int64)
   ## Description:
-  ##   Maximum number of pixels in an uploaded image, after its EXIF orientation is applied
+  ##   Maximum number of pixels in an image processed, after its EXIF orientation is applied
   ##   It bounds the memory decoding an image can take, whatever its size in bytes: at the default, one encode takes up to about 1 GB
   ## Default: 50_000_000
   #maxSourcePixels: 50_000_000

@@ -53,7 +53,7 @@ The body follows the Standard Webhooks payload structure:
 
 - `data.endpoint` is the name of the endpoint the event was sent to, as it appears in `notify.endpoints`. See [Checking the endpoint](#checking-the-endpoint).
 - `data.manifest` is the manifest the job wrote. On `image.failed` it's the manifest the image is left with, which is absent when the image had none.
-- `data.error` is set on `image.failed`. It starts with a code: `image_not_found` when the image's original doesn't exist, `unreadable_image` when it can't be decoded, or `job_failed` for any other reason. The details of a `job_failed` are in provino's log, under the same job ID.
+- `data.error` is set on `image.failed`. It starts with a code: `image_not_found` when the image's original doesn't exist, `unreadable_image` when it can't be decoded or is larger than `images.maxUploadSize` or `images.maxSourcePixels` allow, or `job_failed` for any other reason. The details of a `job_failed` are in provino's log, under the same job ID.
 - `timestamp` is when the event happened, and it stays the same across delivery attempts: when the job completed, or for `image.failed`, when its failure freed the image for its next job.
 
 ## Delivery

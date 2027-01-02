@@ -141,7 +141,7 @@ func main() {
 		return
 	}
 
-	encoder := imaging.NewEncoder()
+	encoder := imaging.NewEncoder(cfg.Images.MaxSourcePixels)
 
 	// Init the store where the source images and the variants are kept
 	imageStore, err := store.New(store.NewOpts{

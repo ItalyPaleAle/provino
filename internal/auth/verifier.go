@@ -72,10 +72,17 @@ func NewVerifier(ctx context.Context, client *http.Client, opts VerifierOptions)
 	}
 
 	// An operator that names the key set skips discovery, which is how providers without OpenID Connect metadata are supported
+	// That key set can be on any origin, but a redirect can't move it to another one or from HTTPS to HTTP, because whoever answers there could forge tokens
 	// A discovered key set is held to the issuer's origin instead, so the metadata can't point the verifier anywhere else
 	declaredIssuer := issuer
 	var jwksURI string
 	if opts.JWKSURL != "" {
+		jwksURL, err := url.Parse(opts.JWKSURL)
+		if err != nil {
+			return nil, fmt.Errorf("the key set URL is not valid: %w", err)
+		}
+
+		client = sameOriginHTTPClient(client, jwksURL)
 		jwksURI = opts.JWKSURL
 	} else {
 		client = sameOriginHTTPClient(client, issuerURL)
@@ -366,20 +373,23 @@ func parseIssuerResource(raw string, issuer *url.URL) (*url.URL, error) {
 	return resource, nil
 }
 
-// Clone the caller's client so redirects cannot escape the configured issuer while preserving its transport and timeout
-func sameOriginHTTPClient(client *http.Client, issuer *url.URL) *http.Client {
+// Clone the caller's client so redirects cannot leave an origin, which is the issuer's or the configured key set's, while preserving its transport and timeout
+func sameOriginHTTPClient(client *http.Client, origin *url.URL) *http.Client {
 	restricted := *client
 	originalCheckRedirect := client.CheckRedirect
 	restricted.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !sameOrigin(req.URL, issuer) {
-			return errors.New("redirects may not leave the issuer's origin")
+		if !sameOrigin(req.URL, origin) {
+			return fmt.Errorf("redirects may not leave the origin '%s://%s'", origin.Scheme, origin.Host)
 		}
+
 		if originalCheckRedirect != nil {
 			return originalCheckRedirect(req, via)
 		}
+
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
+
 		return nil
 	}
 	return &restricted

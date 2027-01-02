@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -345,8 +346,53 @@ func TestNewVerifierRejectsCrossOriginKeySetRedirect(t *testing.T) {
 
 	_, err := NewVerifier(t.Context(), issuer.Client(), VerifierOptions{Issuer: issuer.URL, Audience: testAudience})
 
-	require.ErrorContains(t, err, "redirects may not leave the issuer's origin")
+	require.ErrorContains(t, err, "redirects may not leave the origin '"+issuer.URL+"'")
 	assert.False(t, targetFetched.Load())
+}
+
+// A key set the operator names can be anywhere, but a redirect from it can't make the verifier trust keys from another origin, or ones fetched over plain HTTP
+func TestNewVerifierRejectsRedirectsOfAnExplicitKeySet(t *testing.T) {
+	// The target serves a valid key set, so following the redirect would succeed
+	issuer := newTestIssuer(t)
+
+	var location string
+	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, location, http.StatusFound)
+	}))
+	t.Cleanup(source.Close)
+
+	tests := map[string]string{
+		"another origin":          issuer.server.URL + "/.well-known/jwks.json",
+		"the same host over HTTP": strings.Replace(source.URL, "https://", "http://", 1) + "/jwks.json",
+	}
+	for name, target := range tests {
+		t.Run(name, func(t *testing.T) {
+			location = target
+			_, err := NewVerifier(t.Context(), source.Client(), VerifierOptions{
+				Issuer:   issuer.server.URL,
+				Audience: testAudience,
+				JWKSURL:  source.URL + "/jwks.json",
+			})
+			require.ErrorContains(t, err, "redirects may not leave the origin '"+source.URL+"'")
+		})
+	}
+}
+
+// A redirect that stays on the key set's origin is still followed
+func TestNewVerifierFollowsSameOriginRedirectsOfAnExplicitKeySet(t *testing.T) {
+	issuer := newTestIssuer(t)
+	mux := http.NewServeMux()
+	mux.Handle("GET /.well-known/", issuer.server.Config.Handler)
+	mux.HandleFunc("GET /old.json", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/.well-known/jwks.json", http.StatusFound)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	// The key set is on another origin than the issuer, which an explicit one is allowed to be
+	v := newTestVerifierWith(t, issuer, VerifierOptions{JWKSURL: server.URL + "/old.json"})
+	_, err := v.Verify(t.Context(), issuer.sign(t, issuer.claims()), time.Now())
+	require.NoError(t, err)
 }
 
 func TestParseIssuerResourceEnforcesTheIssuerOrigin(t *testing.T) {

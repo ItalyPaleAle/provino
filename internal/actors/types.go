@@ -29,7 +29,7 @@ const (
 const (
 	// ErrorImageNotFound means the image's original doesn't exist
 	ErrorImageNotFound = "image_not_found"
-	// ErrorUnreadableImage means the image's original can't be decoded
+	// ErrorUnreadableImage means the image's original can't be decoded, or is over the limits on its size in bytes or pixels
 	ErrorUnreadableImage = "unreadable_image"
 	// ErrorJobFailed means the job failed for any other reason, which only the log says
 	ErrorJobFailed = "job_failed"

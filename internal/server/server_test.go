@@ -237,7 +237,7 @@ func newTestServer(t *testing.T, opts testServerOptions) *testServer {
 		StatusRateLimiter: ts.statusLimiter,
 		Store:             imageStore,
 		SourceCache:       cache,
-		Measurer:          imaging.NewEncoder(),
+		Measurer:          imaging.NewEncoder(config.Get().Images.MaxSourcePixels),
 		Authenticator:     authenticators,
 		Notifier:          notifier,
 		SigningKeys:       opts.signingKeys,

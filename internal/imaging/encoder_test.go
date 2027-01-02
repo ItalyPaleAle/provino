@@ -6,8 +6,10 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,6 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// Pixel limit of the encoders the tests use, which is the default of "images.maxSourcePixels"
+const testMaxSourcePixels = 50_000_000
 
 // Write a source file the way the source cache does, with a name that says nothing about its format, and return its path
 func testSourceFile(t *testing.T, data []byte) string {
@@ -46,7 +51,7 @@ func newTestEncoder(t *testing.T) *Encoder {
 	err := Startup(t.Context(), Options{})
 	require.NoError(t, err)
 
-	return NewEncoder()
+	return NewEncoder(testMaxSourcePixels)
 }
 
 func TestEncoderGenerate(t *testing.T) {
@@ -359,6 +364,107 @@ func TestEncoderOnlyLoadsTheAcceptedFormats(t *testing.T) {
 			require.ErrorIs(t, err, ErrSourceUnreadable)
 		})
 	}
+}
+
+// The limit is on the pixels the file really has, because an original can reach the store without going through an upload
+func TestEncoderGenerateEnforcesThePixelLimit(t *testing.T) {
+	newTestEncoder(t)
+	encoder := NewEncoder(400 * 300)
+
+	generate := func(source string, fit Fit) error {
+		_, err := encoder.Generate(t.Context(), Request{
+			Source:     source,
+			Format:     FormatPNG,
+			Resolution: Resolution{Width: 20, Height: 20},
+			Fit:        fit,
+		})
+		return err
+	}
+
+	for _, fit := range []Fit{FitContain, FitCover} {
+		t.Run(string(fit), func(t *testing.T) {
+			err := generate(testImage(t, 400, 300), fit)
+			require.NoError(t, err, "a source exactly at the limit is accepted")
+
+			err = generate(testImage(t, 401, 300), fit)
+			require.ErrorIs(t, err, ErrSourceUnreadable)
+			require.ErrorContains(t, err, "401x300 is over the limit of 120000 pixels")
+		})
+	}
+
+	// Turning a source is what decodes all of it at once, so a rotated one is refused before that happens
+	t.Run("rotated source is refused without being decoded", func(t *testing.T) {
+		const width, height = 8000, 6000
+		source := testRotatedJPEG(t, width, height)
+
+		var before, after vips.MemoryStats
+		vips.ReadVipsMemStats(&before)
+		err := generate(source, FitContain)
+		require.ErrorIs(t, err, ErrSourceUnreadable)
+		vips.ReadVipsMemStats(&after)
+		assert.Less(t, after.MemHigh-before.MemHigh, int64(width*height*3/10), "the image was decoded before it was refused")
+	})
+}
+
+func TestEncoderCheckSourceSize(t *testing.T) {
+	encoder := NewEncoder(100)
+
+	for _, size := range []Resolution{{Width: 10, Height: 10}, {Width: 100, Height: 1}, {Width: 1, Height: 100}, {Width: 3, Height: 33}} {
+		err := encoder.CheckSourceSize(size)
+		require.NoError(t, err, size.String())
+	}
+	// The last one is the size a manifest could claim to make the product of its sides overflow
+	for _, size := range []Resolution{{Width: 101, Height: 1}, {Width: 1, Height: 101}, {Width: 3, Height: 34}, {Width: math.MaxInt, Height: math.MaxInt}} {
+		err := encoder.CheckSourceSize(size)
+		require.ErrorIs(t, err, ErrSourceUnreadable, size.String())
+	}
+}
+
+// govips reads a file whole and tries again when libvips can't make a thumbnail from it, which the encoder has to prevent
+func TestEncoderGenerateNeverReadsTheSourceIntoTheHeap(t *testing.T) {
+	encoder := newTestEncoder(t)
+
+	// Encode a progressive JPEG, whose pixels are split across several scans, with an orientation that makes libvips decode it inside the thumbnail operation
+	img, err := vips.Black(800, 600)
+	require.NoError(t, err)
+	defer img.Close()
+	err = img.ToColorSpace(vips.InterpretationSRGB)
+	require.NoError(t, err)
+	err = img.SetOrientation(6)
+	require.NoError(t, err)
+	params := vips.NewJpegExportParams()
+	params.Interlace = true
+	data, _, err := img.ExportJpeg(params)
+	require.NoError(t, err)
+
+	// Break the header of the second scan, which is past what's read to learn the size, so the file looks fine until it's decoded
+	scanMarker := []byte{0xff, 0xda}
+	parts := bytes.SplitN(data, scanMarker, 3)
+	require.Len(t, parts, 3, "the JPEG has a single scan")
+	parts[2][2] = 9
+	data = bytes.Join(parts, scanMarker)
+
+	// The padding makes reading the whole file stand out from everything else the call allocates
+	const padding = 8 << 20
+	source := testSourceFile(t, append(data, make([]byte, padding)...))
+	size, err := encoder.SourceSize(t.Context(), source)
+	require.NoError(t, err)
+	assert.Equal(t, Resolution{Width: 600, Height: 800}, size)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err = encoder.Generate(t.Context(), Request{
+		Source:     source,
+		Format:     FormatPNG,
+		Resolution: Resolution{Width: 100, Height: 100},
+		Fit:        FitContain,
+	})
+	runtime.ReadMemStats(&after)
+
+	require.ErrorIs(t, err, ErrSourceUnreadable)
+	// The error is the one from decoding, not one about a file that isn't there
+	require.ErrorContains(t, err, "Bogus marker length")
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(padding/8), "the source was read into the Go heap")
 }
 
 // A variant generated by a retried job must produce the same result

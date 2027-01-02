@@ -146,7 +146,7 @@ func (s *stack) start(t *testing.T) {
 
 	err = imaging.Startup(ctx, imaging.Options{Logger: logger})
 	require.NoError(t, err)
-	encoder := imaging.NewEncoder()
+	encoder := imaging.NewEncoder(cfg.Images.MaxSourcePixels)
 
 	imageStore, err := store.New(store.NewOpts{OriginalsDSN: cfg.Storage.Originals, VariantsDSN: cfg.Storage.Variants})
 	require.NoError(t, err)

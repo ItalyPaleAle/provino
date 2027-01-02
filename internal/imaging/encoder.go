@@ -32,6 +32,13 @@ const unconstrainedDimension = 1 << 20
 // The number of variants encoded at the same time is what the operator tunes instead, with "images.maxConcurrentEncodes"
 const vipsConcurrency = 1
 
+// Loader options added to the path of the source when generating a variant, in the syntax libvips reads after a file name
+//
+// When libvips fails to make a thumbnail from a file, govips reads the whole file into the Go heap and tries again from there, which costs memory and CPU and fails the same way
+// It looks for the file under the exact name it was given, so with the options in the name it finds none and returns the first error
+// Sequential access is what the thumbnail operation already asks for, so the option changes nothing else
+const thumbnailSourceOptions = "[access=sequential]"
+
 var startupOnce sync.Once
 
 // Options contains the process-wide settings for libvips
@@ -85,12 +92,16 @@ func Startup(ctx context.Context, opts Options) error {
 
 // Encoder generates variants with libvips
 type Encoder struct {
+	// Maximum number of pixels in a source image the encoder decodes
+	maxSourcePixels int64
 }
 
-// NewEncoder returns a new Encoder
+// NewEncoder returns a new Encoder, which refuses to generate variants of a source with more than maxSourcePixels pixels
 // Startup must have been called before the encoder generates anything
-func NewEncoder() *Encoder {
-	return &Encoder{}
+func NewEncoder(maxSourcePixels int64) *Encoder {
+	return &Encoder{
+		maxSourcePixels: maxSourcePixels,
+	}
 }
 
 // Request describes a single variant to generate
@@ -137,13 +148,20 @@ func (e *Encoder) Generate(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 
+	// The pixel limit is checked on the file itself before anything decodes it, because an original can reach the store without going through an upload
+	// Decoding one that's too large can get the process killed, and the job would then do the same to the next host that retries it
+	source, err := e.SourceSize(ctx, req.Source)
+	if err != nil {
+		return Result{}, err
+	}
+	err = e.CheckSourceSize(source)
+	if err != nil {
+		return Result{}, err
+	}
+
 	// A cover box the source can't fill gets the largest crop of the box's shape the source holds, which libvips doesn't compute on its own
 	// Shrinking only, libvips would keep the source's size on the short side and crop the other to the box, which changes the shape
 	if req.Fit == FitCover {
-		source, sizeErr := e.SourceSize(ctx, req.Source)
-		if sizeErr != nil {
-			return Result{}, sizeErr
-		}
 		full, isFull := FullResolution(source, req.Resolution, req.Fit)
 		if isFull {
 			req.Resolution = full
@@ -153,7 +171,7 @@ func (e *Encoder) Generate(ctx context.Context, req Request) (Result, error) {
 	// libvips shrinks the image while decoding it, so this never materializes the full-size image when the source is much larger than the variant
 	// Shrinking only is what keeps a variant from ever being larger than its source: a contain box the source fits in keeps the source's own size
 	width, height, crop := req.thumbnailParams()
-	img, err := vips.NewThumbnailWithSizeFromFile(req.Source, width, height, crop, vips.SizeDown)
+	img, err := vips.NewThumbnailWithSizeFromFile(req.Source+thumbnailSourceOptions, width, height, crop, vips.SizeDown)
 	if err != nil {
 		// The source image never changes once it's uploaded, so a load failure is permanent rather than something to retry
 		return Result{}, fmt.Errorf("failed to generate variant: %w: %s", ErrSourceUnreadable, vipsMessage(err))
@@ -204,6 +222,16 @@ func (e *Encoder) SourceSize(ctx context.Context, source string) (Resolution, er
 		size.Width, size.Height = size.Height, size.Width
 	}
 	return size, nil
+}
+
+// CheckSourceSize returns an error when a source of this size has more pixels than the encoder decodes
+// The error is an ErrSourceUnreadable, because the same source is refused every time
+func (e *Encoder) CheckSourceSize(size Resolution) error {
+	// Dividing the limit instead of multiplying the sides can't overflow, whatever size a stored manifest claims
+	if size.Width > 0 && size.Height > 0 && int64(size.Width) > e.maxSourcePixels/int64(size.Height) {
+		return fmt.Errorf("%w: its size of %dx%d is over the limit of %d pixels", ErrSourceUnreadable, size.Width, size.Height, e.maxSourcePixels)
+	}
+	return nil
 }
 
 // Report whether an EXIF orientation turns the image by a quarter, which the last four of its eight values do
